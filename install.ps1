@@ -260,7 +260,15 @@ function Test-SampleSender([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path)) { return $true }
     $sample = [IO.Path]::Combine($AppDir, "sender.sample.json")
     if ((Test-Path $sample) -and ((Get-FileHash -LiteralPath $Path).Hash -eq (Get-FileHash -LiteralPath $sample).Hash)) { return $true }
-    try { $j = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json; return ("$($j.'氏名')".StartsWith("【") -or -not "$($j.'氏名')") } catch { return $false }
+    # 見本のまま=どの欄も、空か【で始まる見本の文字のまま。欄の一覧には頼らず全ての欄を見る。本人が1欄でも自分の値を入れていれば見本ではない
+    try {
+        $j = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
+        foreach ($p in @($j.PSObject.Properties)) {
+            $v = "$($p.Value)"
+            if ($v -and -not $v.StartsWith("【")) { return $false }
+        }
+        return $true
+    } catch { return $false }
 }
 
 # 上書きする前の控え。見本そのものと同じ中身なら控えない。控えの名前は「元の名前_置き換え前_日時.拡張子」で、同じ場所に置く
