@@ -255,17 +255,29 @@ function Find-ProfileSource {
     return ($hits | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
 }
 
-# sender.json が見本のまま（本人がまだ書いていない）か
+# sender.json が見本のまま。本人がまだ書いていない状態か
 function Test-SampleSender([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path)) { return $true }
     $sample = [IO.Path]::Combine($AppDir, "sender.sample.json")
-    if ((Test-Path $sample) -and ((Get-FileHash -LiteralPath $Path).Hash -eq (Get-FileHash -LiteralPath $sample).Hash)) { return $true }
-    # 見本のまま=どの欄も、空か【で始まる見本の文字のまま。欄の一覧には頼らず全ての欄を見る。本人が1欄でも自分の値を入れていれば見本ではない
+    if ((Test-Path -LiteralPath $sample) -and ((Get-FileHash -LiteralPath $Path).Hash -eq (Get-FileHash -LiteralPath $sample).Hash)) { return $true }
+    # 見本のまま=どの欄も、空か、頭が【で終わりが】の1組だけの見本の文字のまま。欄の一覧には頼らず入れ子と配列の中まで全部見る
+    # 本人が1欄でも自分の値を入れていれば見本ではない。【】の外に文字がある値と、文字以外の値と、最上位が欄の集まりでない形は本人の値とみなす安全側
     try {
         $j = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
-        foreach ($p in @($j.PSObject.Properties)) {
-            $v = "$($p.Value)"
-            if ($v -and -not $v.StartsWith("【")) { return $false }
+        if ($null -eq $j) { return $true }
+        if ($j -isnot [System.Management.Automation.PSCustomObject]) { return $false }
+        $stack = New-Object System.Collections.Stack
+        foreach ($p in @($j.PSObject.Properties)) { $stack.Push($p.Value) }
+        while ($stack.Count -gt 0) {
+            $v = $stack.Pop()
+            if ($null -eq $v) { continue }
+            if ($v -is [string]) {
+                if ($v -ne "" -and $v -notmatch '^【[^【】]*】\z') { return $false }
+                continue
+            }
+            if ($v -is [System.Management.Automation.PSCustomObject]) { foreach ($q in @($v.PSObject.Properties)) { $stack.Push($q.Value) }; continue }
+            if ($v -is [array]) { foreach ($e in $v) { $stack.Push($e) }; continue }
+            return $false
         }
         return $true
     } catch { return $false }
