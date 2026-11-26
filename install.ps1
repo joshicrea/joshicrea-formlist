@@ -259,11 +259,13 @@ function Find-ProfileSource {
 function Test-SampleSender([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path)) { return $true }
     $sample = [IO.Path]::Combine($AppDir, "sender.sample.json")
-    if ((Test-Path -LiteralPath $sample) -and ((Get-FileHash -LiteralPath $Path).Hash -eq (Get-FileHash -LiteralPath $sample).Hash)) { return $true }
     # 見本のまま=どの欄も、空か、頭が【で終わりが】の1組だけの見本の文字のまま。欄の一覧には頼らず入れ子と配列の中まで全部見る
+    # 値の前後の空白と改行は外して比べる。ツール本体の見本の見分け方と同じ外し方
     # 本人が1欄でも自分の値を入れていれば見本ではない。【】の外に文字がある値と、文字以外の値と、最上位が欄の集まりでない形は本人の値とみなす安全側
+    # 読めないファイルは例外を外へ出さず、本人の値とみなして置き換えない
     try {
-        $j = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ((Test-Path -LiteralPath $sample) -and ((Get-FileHash -LiteralPath $Path -ErrorAction Stop).Hash -eq (Get-FileHash -LiteralPath $sample -ErrorAction Stop).Hash)) { return $true }
+        $j = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
         if ($null -eq $j) { return $true }
         if ($j -isnot [System.Management.Automation.PSCustomObject]) { return $false }
         $stack = New-Object System.Collections.Stack
@@ -272,7 +274,8 @@ function Test-SampleSender([string]$Path) {
             $v = $stack.Pop()
             if ($null -eq $v) { continue }
             if ($v -is [string]) {
-                if ($v -ne "" -and $v -notmatch '^【[^【】]*】\z') { return $false }
+                $t = $v.Trim()
+                if ($t -ne "" -and $t -notmatch '^【[^【】]*】\z') { return $false }
                 continue
             }
             if ($v -is [System.Management.Automation.PSCustomObject]) { foreach ($q in @($v.PSObject.Properties)) { $stack.Push($q.Value) }; continue }
@@ -280,7 +283,10 @@ function Test-SampleSender([string]$Path) {
             return $false
         }
         return $true
-    } catch { return $false }
+    } catch {
+        Write-Host "$Path を読み取れなかったので、置き換えずにそのままにします（元のメッセージ: $($_.Exception.Message)）"
+        return $false
+    }
 }
 
 # 上書きする前の控え。見本そのものと同じ中身なら控えない。控えの名前は「元の名前_置き換え前_日時.拡張子」で、同じ場所に置く
