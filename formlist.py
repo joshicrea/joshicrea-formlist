@@ -251,6 +251,13 @@ def judge_hp(r, res):
         r["discard"] = f"{ev}: {why}"
     if searched:
         r["ev_text"] = f"検索で発見・{ev}：{why}" if ev else "検索で発見・照合なし"
+    elif r.get("source_key") == "population":
+        label = "地図データと突き合わせたHP" if r.get("url_route") == "overture" else "公開データに登録のHP"
+        r["ev_text"] = label + "（" + (ev or "照合なし") + (f"：{why}" if ev == "不一致" else "") + "）"
+        if ev not in hp_verify.STRONG and r.get("url_route") == "overture":
+            r["discard"] = f"{ev or '照合なし'}: 地図データの候補は、住所か電話が合うサイトだけを使う"  # 法人番号の無い突き合わせなので、合わなければ使わない
+        if ev not in hp_verify.STRONG:  # 公開データの住所は紹介サイトや本部のページのことがある。電話か住所が合わない行は、確認なしでは送らない
+            r["source"] += " + 公開データのHPは照合が弱い(要確認・補完扱い)"
     else:
         r["ev_text"] = "地図に登録のHP（" + (ev or "照合なし") + (f"：{why}" if ev == "不一致" else "") + "）"
         if not ev and res.get("verdict") == "フォームあり":  # 照合の材料が取れなかったのにフォームがある行も、確認なしでは送らない
@@ -1405,7 +1412,7 @@ def _main(budget=None):
     ap.add_argument("--limit", type=positive_int, default=None, help="出力する会社の数 = 送れる会社(問い合わせフォームかメールアドレスが見つかった会社)の目標数。その数がそろうまで探す・調べるを続ける。空欄は検索する数の上限に合わせ、両方空欄なら10")
     ap.add_argument("--fetch-limit", type=positive_int, default=None, help="検索する数の上限 = 候補を集めて調べる総量の上限(安全弁)。出力する数より小さいときは、出力する数に合わせる。空欄は出力する数に合わせ、両方空欄なら10")
     ap.add_argument("--parallel", type=int, default=3, help="Googleマップを同時に何本取るか(1〜5。既定3。増やすとブロックされやすい)")
-    ap.add_argument("--source", action="append", choices=["osm", "google", "google_places_text"], help="地図の取得元(何個でも。既定google。Yahoo!マップは外した)")
+    ap.add_argument("--source", action="append", choices=["osm", "google", "google_places_text", "population"], help="取得元(何個でも。既定google。Yahoo!マップは外した)。population は、母集団DB(法人番号の一覧と公開データ)があるPCだけで使える。ホームページの分かる会社だけを出す")
     ap.add_argument("--input", help="CSV/TXT of company names or URLs")
     ap.add_argument("--overture-file", help="Locally extracted Overture Places CSV/JSONL/GeoJSON")
     ap.add_argument("--overture-release", default="2026-09-23.1")
@@ -1534,19 +1541,29 @@ def _main(budget=None):
             new_rows = []
             for ui, (ind, kw) in enumerate(units):
                 if rnd == 0:
-                    log(f"\n{area} で " + (f"「{kw}」を探しています（Googleマップでは名前での絞り込みはしません。関係の薄い店も混ざります）..." if kw else f"{ind} を地図データから探しています..."))
+                    log(f"\n{area} で " + (f"「{kw}」を探しています（Googleマップでは名前での絞り込みはしません。関係の薄い店も混ざります）..." if kw else f"{ind} を{'公開データ' if a.source == ['population'] else '地図データ'}から探しています..."))
                 for src in a.source or ["google"]:
                     if src in blocked:
                         continue
                     if rnd > 0 and src != "google":
                         continue  # 地図データ(osm)は最初の回に全部取る。小分けの2回目以降はGoogleマップだけ
-                    if src != "osm" and not kw and ind in NO_MAP:
+                    if src == "population" and kw:
+                        log(f"  [population] 言葉「{kw}」では探せません(業種を選んだときだけ使います)")
+                        continue
+                    if src not in ("osm", "population") and not kw and ind in NO_MAP:
                         log(f"  [{src}] 「{ind}」は地図で引ける言葉がないため、飛ばします")
                         continue
                     try:
                         if src == "osm":
                             got = osm_source.fetch_keyword(area, kw, log) if kw else osm_source.fetch(area, ind, log)
                             got = limit_osm_rows(got, a.fetch_limit, log)
+                        elif src == "population":
+                            import population_source  # 母集団DBがあるPCだけで使う(配布物に入るのはコードだけで、DBは入らない)
+                            got = population_source.search_area(area, ind, a.fetch_limit)
+                            if not got:
+                                log("  [population] この地域と業種では、ホームページの分かる会社がありません。業種は公開データと会社名で判定するので漏れがあります。地図の検索(google)も使ってください")
+                            if len(got) >= a.fetch_limit:
+                                log(f"  [population] 検索する数の上限 {a.fetch_limit}件で打ち切りました。同じ条件で探し直しても先頭の同じ会社が出るので、全部見るには上限を増やしてください")
                         else:
                             got = []
                             subs = subareas.split(area)
@@ -1594,6 +1611,8 @@ def _main(budget=None):
                         if src == "google":
                             blocked.add(src)  # ブロックされた可能性。この回はもう Google を叩かない
                             log("  Googleマップは、この回ではもう使いません")
+                        if src == "population":
+                            RUN_STATS["fetch_failed"] = RUN_STATS.get("fetch_failed", 0) + 1  # 読めなかった回を「0件」にしない
                         continue
                     kept = [g for g in got if not out_of_area(g, area)]
                     if len(kept) != len(got):
@@ -1724,7 +1743,7 @@ def _main(budget=None):
     if dropped:
         checked = [r for r in checked if not r.get("discard")]
         no_url += dropped  # 「URLが分からない会社」の表に残す(検索用リンクで手で探せる)
-        log(f"検索で見つけたHPが別会社の疑いで捨てた会社: {len(dropped)}社（例: " + "、".join(f"{r['name']}［{r['discard'][:30]}］" for r in dropped[:3]) + "）")
+        log(f"ホームページがその会社のものと確かめられず使わなかった会社: {len(dropped)}社（例: " + "、".join(f"{r['name']}［{r['discard'][:30]}］" for r in dropped[:3]) + "）")
     refused = [r for r in checked if r["refuse"]]
     added = sum(add_auto_ng(r["url"], "refused_form: " + r["refuse_text"][:30], r["name"], ng_store) for r in refused)
     checked = [r for r in checked if not r["refuse"]]  # お断りの会社は一覧に出さず、NGリストへ入れる

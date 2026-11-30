@@ -607,6 +607,53 @@ def outputs():
     return [p.name for p in sorted(files, key=lambda p: p.stat().st_mtime, reverse=True)]
 
 
+LIST_NAME_RE = re.compile(r"^フォームリスト_(.+)_(\d{8})_(\d{4})(?:_(\d+))?\.csv$")  # formlist.write_outputs の名前の作り方
+_LIST_IND_CACHE = {}
+
+
+def list_industries(path):
+    """リストの中の「業種」の列にある業種(重なりを除いて並べる)。会社が0件、または読めないときは空"""
+    try:
+        st = path.stat()
+        key = (st.st_mtime_ns, st.st_size)
+        hit = _LIST_IND_CACHE.get(str(path))
+        if hit and hit[0] == key:
+            return hit[1]
+        inds = tuple(sorted({(r.get("業種") or "").strip() for r in read_csv(path)} - {""}))
+    except (OSError, UnicodeError, csv.Error):
+        return ()
+    _LIST_IND_CACHE[str(path)] = (key, inds)
+    return inds
+
+
+def list_titles(files):
+    """画面の一覧に出す名前 {ファイル名: 表示名}。表示だけに使い、ファイル名と選択の値は変えない。
+    「場所 業種（１） ／ 月/日 時:分」。場所は検索で指定した文字のまま(都道府県を省いて検索した場合は付かない)。
+    業種は会社が見つかった業種(0件の業種は出ない)。同じ場所・業種が2つ以上あるときだけ、古い順に番号を付ける。
+    名前の形が違うファイルは、ファイル名をそのまま出す"""
+    groups = {}
+    for name in files:
+        m = LIST_NAME_RE.match(name)
+        if not m:
+            continue
+        area = m.group(1)[:-len("_overture")] if m.group(1).endswith("_overture") else m.group(1)
+        inds = list_industries(OUT / name)
+        what = "、".join(inds[:3]) + ("ほか" if len(inds) > 3 else "") if inds else "業種の記録なし"
+        order = (m.group(2), m.group(3), int(m.group(4) or 1))
+        groups.setdefault((area, what), []).append((order, name))  # 画面に出る名前が同じもの同士に番号を付ける
+    titles = {name: name for name in files}
+    zen = str.maketrans("0123456789", "０１２３４５６７８９")
+    import datetime as dt
+    this_year = f"{dt.date.today().year}"
+    for (area, what), members in groups.items():
+        for i, (order, name) in enumerate(sorted(members), 1):
+            num = f"（{str(i).translate(zen)}）" if len(members) > 1 else ""
+            day, hm = order[0], order[1]
+            year = "" if day[:4] == this_year else f"{day[:4]}/"
+            titles[name] = f"{area}　{what}{num}　／ {year}{int(day[4:6])}/{int(day[6:])} {hm[:2]}:{hm[2:]}"
+    return titles
+
+
 def autosend_adoption_error():
     import message_adoption
     return message_adoption.AdoptionError
@@ -1896,7 +1943,8 @@ class H(BaseHTTPRequestHandler):
             first = first_time()
             last_max, max_kind = default_max(first)
             st = send_state(q, ng_store)
-            return self.send(200, {"industries": list(osm_source.INDUSTRY_TAGS), "sender": sender or {}, "files": outputs(), "messages": msgs,
+            names = outputs()
+            return self.send(200, {"industries": list(osm_source.INDUSTRY_TAGS), "sender": sender or {}, "files": names, "titles": list_titles(names), "messages": msgs,
                                    "message_parts": {k: split_message(v) for k, v in msgs.items()}, "message_info": info,
                                    "send_state": st["send_state"], "problems": st["problems"], "counts": st["counts"], "changed": st["changed"],
                                    "send_file": st["file"], "awake": st.get("awake", ""), "stopping": st.get("stopping", False), "first_time": first, "last_max": last_max, "max_kind": max_kind, "limits": limits(),
@@ -1948,7 +1996,8 @@ class H(BaseHTTPRequestHandler):
             if v is JOB and not JOB["running"]:
                 JOB["fresh"] = False
             other = {"name": o["name"], "last": ([l for l in o["lines"] if l.strip()] or [""])[-1][:120]} if o is not None and o["running"] else None
-            return self.send(200, {"lines": v["lines"][-300:], "running": v["running"], "name": v["name"], "code": v.get("code"), "files": outputs(), "version": VERSION, "build": BUILD, "here": str(HERE), "started": v.get("started", ""), "port": PORT,
+            names = outputs()
+            return self.send(200, {"lines": v["lines"][-300:], "running": v["running"], "name": v["name"], "code": v.get("code"), "files": names, "titles": list_titles(names), "version": VERSION, "build": BUILD, "here": str(HERE), "started": v.get("started", ""), "port": PORT,
                                    "other": other, "stop_reason": v.get("stop_reason", "")})
         if u.path == "/api/shot":
             # 1社目の確認で見せる、押す直前に保存した画面。出力/送信画面 の中の .png だけを返す(ほかの場所は読ませない)

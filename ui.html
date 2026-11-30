@@ -252,7 +252,9 @@ const SF=['会社名','氏名','フリガナ','メール','電話','郵便番号
 const SF_OPT={'郵便番号':'なくてよい'},SF_HINT={'氏名':'姓と名の間に空白を入れると、姓と名が別々の欄のフォームにも正しく入ります。','資料URL':'文面に資料のリンクがあるときだけ要ります。','件名':'相手の会社名は自動で入ります。'};
 function goto(t){document.querySelector('nav button[data-t="'+t+'"]').click()}
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('nav button,section').forEach(e=>e.classList.remove('on'));b.classList.add('on');$('#'+b.dataset.t).classList.add('on');if(b.dataset.t=='d')hist();if(b.dataset.t=='b')loadRes();if(b.dataset.t=='c')refreshMeta();banners();window.scrollTo(0,0)});
-function opts(sel,list,cur){sel.innerHTML=list.map(f=>`<option ${f==cur?'selected':''}>${esc(f)}</option>`).join('')}
+let TITLES={};
+function listTitle(f){return TITLES[f]||String(f||'').replace(/^フォームリスト_/,'').replace(/\.csv$/,'')}
+function opts(sel,list,cur){sel.innerHTML=list.map(f=>`<option value="${esc(f)}" ${f==cur?'selected':''}>${esc(listTitle(f))}</option>`).join('')}
 function tag(t,k){return `<span class="tag ${k||''}">${esc(t)}</span>`}
 function lk(v,label){try{const u=new URL(v);if(u.protocol=='http:'||u.protocol=='https:')return `<a href="${esc(u.href)}" target="_blank" rel="noopener noreferrer" title="${esc(u.hostname)}">${esc(label)}</a>`}catch(e){}return ''}
 function plain(m){m=String(m||'');
@@ -449,7 +451,7 @@ function renderCond(st){const v=smaxCheck(),n=v.ok?v.n:0;
  $('#smaxErr').hidden=v.ok;$('#smaxErr').textContent=v.ok?'':v.msg;
  $('#limitsLine').textContent=limitsText(n||0);
  const full=st=='s3'||S.condOpen;show('#condEdit',full);show('#condSum',!full);
- $('#condSum').innerHTML=`<span class="k">送る条件</span><span class="v">${esc(String($('#sfile').value||'リストがありません').replace(/^フォームリスト_/,'').replace(/\.csv$/,''))} ／ 1回に${String($('#smax').value||'').trim()===''?'全':esc($('#smax').value)}社</span><button class="lnk" id="condOpenBtn" type="button">変える</button>`;
+ $('#condSum').innerHTML=`<span class="k">送る条件</span><span class="v">${esc($('#sfile').value?listTitle($('#sfile').value):'リストがありません')} ／ 1回に${String($('#smax').value||'').trim()===''?'全':esc($('#smax').value)}社</span><button class="lnk" id="condOpenBtn" type="button">変える</button>`;
  const cb=$('#condOpenBtn');if(cb)cb.onclick=()=>{S.condOpen=true;renderSend()}}
 function sig1(){return String((META.sender||{})['署名']||'').split('\n').map(x=>x.trim()).filter(Boolean)[0]||''}
 function renderSumLines(st){const s=META.sender||{};
@@ -764,7 +766,7 @@ async function poll(){clearInterval(timer);const t=async()=>{const j=await J('/a
   if(wasRun&&mine&&j.code!==0&&j.code!==null)alert('「探す」が途中で止まりました。進み具合のくわしい経過に、理由が出ています');
   if(wasRun&&sj&&j.code!==0&&j.code!==null)S.err=j.name=='確認'?'送る内容を出す途中で止まりました。もう一度押しても止まるときは、この画面を写して連絡します（くわしい記録に理由が残っています）。':'送る途中で止まりました。送れた会社と送れなかった会社は、送信の記録で読めます。';
   if(wasRun&&sj&&j.stop_reason)S.err=esc(j.stop_reason);
-  opts($('#files'),j.files,fin?j.files[0]:$('#files').value);opts($('#sfile'),j.files,fin||!$('#sfile').value?j.files[0]:$('#sfile').value);META.files=j.files;
+  TITLES=j.titles||TITLES;opts($('#files'),j.files,fin?j.files[0]:$('#files').value);opts($('#sfile'),j.files,fin||!$('#sfile').value?j.files[0]:$('#sfile').value);META.files=j.files;
   if(wasRun&&sj){S.T=null;if(/出し直しています。$/.test(S.flash))S.flash='書き出しを直して、送る内容を出し直しました。';await refreshMeta(true)}
   wasRun=false;banners();if(fin){loadFunnel();goto('b')}if(j.other&&j.other.name=='探す'){wasRun=true;setTimeout(poll,300)}}};t();timer=setInterval(t,1500)}
 $('#restart').onclick=async()=>{if(!confirm('ツールを再起動します。数秒で戻ります。よろしいですか'))return;try{const r=await post('/api/restart',{});if(r&&r.error){alert(r.error);return}}catch(e){}
@@ -868,7 +870,7 @@ async function checkLicense(){try{licShow(await J('/api/license'))}catch(e){}}
 async function init(){META=await J('/api/meta');if(META.error){$('#now_c').textContent=META.error;return}
  $('#inds').innerHTML=(META.industries||[]).map(i=>`<label class="chip"><input type="checkbox" value="${esc(i)}"><span>${esc(i)}</span></label>`).join('');
  $('#inds').onchange=()=>{const n=document.querySelectorAll('#inds input:checked').length;$('#indcnt').textContent=n?`${n}つ選んでいます`:'';refreshPlan()};
- renderSenderForm();opts($('#files'),META.files||[]);opts($('#sfile'),META.files||[]);renderMsgOptions();est();banners()}
+ renderSenderForm();TITLES=META.titles||TITLES;opts($('#files'),META.files||[]);opts($('#sfile'),META.files||[]);renderMsgOptions();est();banners()}
 init();poll();checkUpdate();checkLicense();setInterval(checkLicense,600000);loadFunnel();
 async function showRunning(){const e=$('#runningCopy');if(!e)return;if(!e.textContent)e.textContent='版とフォルダを確かめています';try{const r=await fetch('/api/whoami');if(!r.ok)throw new Error(r.status);const w=await r.json();e.textContent='版 '+(w.version||'不明')+' ／ フォルダ '+(w.here||'不明')+(w.dev?' (開発用)':'')+(w.watch&&w.watch.text?' ／ '+w.watch.text:'');e.style.color=(w.watch&&w.watch.warn)?'#b00020':'#555';e.title=e.textContent}catch(x){e.textContent='版とフォルダを読めませんでした(画面のサーバーが止まっている可能性があります)'}}// 画面の隅に、いま動いている版とフォルダを常時出す(詰まったとき画面を見るだけで状態が分かるように)
 showRunning();setInterval(showRunning,60000);

@@ -460,6 +460,8 @@ def _supplemented_reason(row):
         return ""
     if "Bing検索でHPを補完" not in src and ("地図のHPが照合不一致" in src or "地図のHPは照合できず" in src):
         return "HPの照合が合わないため未承認(地図のHP)"
+    if "Bing検索でHPを補完" not in src and "公開データのHPは照合が弱い" in src:
+        return "HPの照合が合わないため未承認(公開データのHP)"
     return "検索補完HPのため未承認"
 
 
@@ -467,7 +469,7 @@ def _hp_verify_skip_reason(row):
     ev = (row.get("HPの照合") or "").strip()
     if not ev:
         return "HPの照合が未確認"
-    if re.fullmatch(r"地図に登録のHP（(?:電話一致|住所一致)）", ev):
+    if re.fullmatch(r"(?:(?:地図|公開データ)に登録のHP|地図データと突き合わせたHP)（(?:電話一致|住所一致)）", ev):
         return ""
     if re.fullmatch(r"検索で発見・(?:電話一致|住所一致)：.+", ev):
         return ""
