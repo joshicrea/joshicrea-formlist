@@ -42,6 +42,18 @@ NAME_WORDS = (
 )
 
 
+# 掲載サイト・事典の中の1ページは、住所が合っても会社のホームページではないので使わない(2026-12-01 破壊レビュー3周目)
+LISTING_HOSTS = (
+    "goo-net.com", "beauty-park.jp", "myclinic.ne.jp", "goobike.com",
+    "store.shopping.yahoo.co.jp", "citydo.com", "ja.wikipedia.org", "hotfrog.jp",
+)
+
+
+def is_listing_page(url):
+    host = re.sub(r"^https?://", "", url.lower()).split("/")[0].split("?")[0].split(":")[0]
+    return any(host == h or host.endswith("." + h) for h in LISTING_HOSTS)
+
+
 def default_db():
     base = os.environ.get("LOCALAPPDATA") or str(Path.home())
     return Path(base) / "formlist-population" / "population.sqlite"
@@ -204,12 +216,15 @@ def search(pref, city="", industry="", limit=100, db_path=None, require_url=Fals
             basis = dict(judged).get(industry) if industry else (judged[0][1] if judged else "")
             if industry and not basis:
                 continue
-            url = min((u for u, _, m in pages if m == "number"), key=lambda u: (len(u), u), default="")  # 複数あるときは短い方(入口のページのことが多い)
+            own = [(u, m) for u, _, m in pages if not is_listing_page(u)]
+            url = min((u for u, m in own if m == "number"), key=lambda u: (len(u), u), default="")  # 複数あるときは短い方(入口のページのことが多い)
             url_route = "public" if url else ""
             if not url:
                 url = _overture(con, number, has_overture)
+                if is_listing_page(url):
+                    url = ""
                 url_route = "overture" if url else ""
-            candidate = "" if url else next((u for u, _, m in pages if m in ("name_prefix", "number_shared")), "")
+            candidate = "" if url else next((u for u, m in own if m in ("name_prefix", "number_shared")), "")
             if require_url and not url:
                 continue
             out.append({
