@@ -36,6 +36,9 @@ PIN_ENV = "FORMLIST_SETTINGS_FAILED_HERE"  # 移行に失敗して本体のフ�
 LOCK_NAME = ".移行"  # 移行の排他(filelock の <名前>.lock)。同時に起動した2つのコピーの移行が混ざらない(F3)
 LOCK_WAIT = 120
 PENDING = ".写しかけ_{}.json"  # まだ済んでいない移行で、このコピーが置き場へ写したファイルとその SHA256(F2)
+# 許可キーを兼ねる鍵は、移行で内容が違っても、更新日時が新しいだけでは置き場のものを置き換えない(置き場のまま・相手の鍵は 衝突の控え/ に残して記録する)。
+# 2026-12-04: 複写したばかりの作業用コピーの鍵が、使用中の置き場の鍵を置き換えた。どちらが台帳に登録された正しい鍵かは、更新日時では決められない
+KEEP_PLACE = ("計測キー.txt",)
 STALE_SECONDS = 2  # 本体のファイルが置き場より「この秒数を超えて新しい」ときだけ、移行後の保存とみなす(コピー時刻の丸め・同期の揺れを誤報しない)
 
 
@@ -105,9 +108,85 @@ def _same(a: Path, b: Path):
         return False
 
 
+def _blank(p: Path):
+    """中身が空(空白・改行だけ)のファイル。置き場の鍵がこの状態なら、使われている鍵ではない(コピーの鍵を入れてよい)。"""
+    try:
+        return p.is_file() and not p.read_bytes().strip()
+    except OSError:
+        return False
+
+
+def _fill_blank(s: Path, d: Path, root, relp, now=None):
+    """空の置き場の鍵へ、コピーの鍵を入れる。上書きはしない: 空の名前を先にどけ、同じ名前が無いときだけ作る(os.link は有れば失敗する)。
+    どける間に鍵が書かれていたら元の名前へ戻す。戻せなければ 衝突の控え/ へ残す(どちらも失敗したら、どけたファイルを残して例外にする)。
+    入れたら True、別の鍵を守ったら False。名前を作れなかった(link の失敗など)ときは、空の名前を戻して OSError。"""
+    tag = f"{os.getpid()}.{uuid.uuid4().hex[:8]}"
+    tmp, away = d.with_name(f"{d.name}.移行中.{tag}"), d.with_name(f"{d.name}.空.{tag}")
+    shutil.copy2(s, tmp)
+    settled = False  # どけたファイルを消してよいのは、中身が失われないと分かったときだけ
+    try:
+        if _sha(tmp) != _sha(s):
+            raise OSError("複製の中身が元と一致しない")
+        os.rename(d, away)
+        if not _blank(away):  # どける間に鍵が書かれた
+            try:
+                os.link(away, d)
+            except OSError:
+                if d.exists():  # 同じ名前に別の鍵が入っている: どけた方は控えに残す(残せなければ消さない)
+                    _stash(root, away, relp, "置き場に後から書かれた鍵", now)
+                else:
+                    os.rename(away, d)  # 名前が空いている: そのまま戻す
+            settled = True
+            return False
+        try:
+            os.link(tmp, d)
+        except OSError:
+            if d.exists():  # 先に別の鍵が入った
+                settled = True
+                return False
+            os.rename(away, d)  # link が別の理由で失敗: 空の名前を戻す(鍵の名前が消えたままにしない)
+            settled = True
+            raise
+        settled = True
+        return True
+    finally:
+        if settled:
+            try:
+                away.unlink()
+            except OSError:
+                pass
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
 def _sha(p: Path):
     import hashlib
     return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+
+
+def _fp(p: Path, relp):
+    """記録(衝突の状態.json・.写しかけ_*.json)に残す指紋。鍵(KEEP_PLACE)は塩つき 's1:<塩>:<sha256(塩+中身)>'、それ以外は従来どおり素の sha256。
+    鍵の素の sha256 を残すと、同じ鍵から作った別の場所の指紋(台帳側のハッシュなど)と突き合わせられるため。「いまの中身が記録したときと同じか」の意味は変えない。"""
+    if relp not in KEEP_PLACE:
+        return _sha(p)
+    import hashlib
+    salt = uuid.uuid4().hex
+    return "s1:" + salt + ":" + hashlib.sha256(salt.encode("utf-8") + Path(p).read_bytes()).hexdigest()
+
+
+def _fp_is(p: Path, stored):
+    """p のいまの中身が、記録した指紋 stored と同じか。塩つき(s1:)も旧形式(素の sha256)も読む。壊れた値・文字列でない値は不一致。読めなければ OSError(呼び出し側の扱いは従来の _sha と同じ)"""
+    if not isinstance(stored, str):
+        return False
+    if stored.startswith("s1:"):
+        parts = stored.split(":")
+        if len(parts) != 3 or not parts[1] or not parts[2]:
+            return False
+        import hashlib
+        return hashlib.sha256(parts[1].encode("utf-8") + Path(p).read_bytes()).hexdigest() == parts[2]
+    return _sha(p) == stored
 
 
 def migrate(here, root, now=None):
@@ -157,7 +236,7 @@ def _save_conflicts(root, here, detail, now=None):
     for x in detail:
         f = Path(root) / x["file"]
         try:
-            sha = _sha(f) if f.is_file() else ""
+            sha = _fp(f, x["file"]) if f.is_file() else ""
         except OSError:
             sha = ""
         winner = str(here) if "このコピー" in x.get("reading", "") else "置き場にあった内容"
@@ -180,16 +259,17 @@ def read_conflicts(root):
         if not isinstance(x, dict):
             continue
         f, other = Path(root) / rel, Path(x.get("other") or "")
+        stored = x.get("root_sha", "")
         try:
-            now_sha = _sha(f) if f.is_file() else ""
+            unchanged = _fp_is(f, stored) if f.is_file() else stored == ""
         except OSError:
-            now_sha = ""
-        if now_sha != x.get("root_sha", ""):
+            unchanged = stored == ""  # 読めないときは、従来の ''=='' と同じ(記録も空なら警告を残す。指紋があれば『変わった』扱い)
+        if not unchanged:
             continue  # 置き場の内容が変わった(本人が直した・選んだ)
         if x.get("other"):
             if not other.is_file():
                 continue  # 控えを消した
-            if now_sha and _same(f, other):
+            if f.is_file() and _same(f, other):
                 continue  # 控えと同じ内容になった
         out.append(dict(x, file=rel))
     return out
@@ -258,11 +338,15 @@ def _migrate_locked(here, root, res, now):
             continue
         d = root / relp
         try:
-            if d.is_file() and _sha(d) == sha and any(_norm(x) != _norm(here) for x in done):
+            if d.is_file() and _fp_is(d, sha) and any(_norm(x) != _norm(here) for x in done):
                 # 別のコピーが移行を済ませている: 同じ内容をそのコピーが頼っているかもしれないので消さない(破壊検証2回目 N4)。残したことを見せる
                 res.setdefault("conflict_detail", []).append(
                     {"file": relp, "reading": "置き場の内容(このコピーでは消したが、別のコピーが移行済みのため残した)", "other": str(here / relp), "decided": "決めていない"})
-            elif d.is_file() and _sha(d) == sha:
+            elif d.is_file() and _fp_is(d, sha) and relp in KEEP_PLACE:
+                # 鍵は、本体から消えても置き場から消さない(公開物から入れ直したコピーは鍵を持たない。置き場の鍵は使われているかもしれない)
+                res.setdefault("conflict_detail", []).append(
+                    {"file": relp, "reading": "置き場の鍵(本体のフォルダには無いが、鍵なので置き場から消さない)", "other": str(here / relp), "decided": "置き場のまま(鍵は消さない)"})
+            elif d.is_file() and _fp_is(d, sha):
                 d.unlink()
                 res["copied"].append(f"{relp}(本体で消えたので置き場からも消した)")
             pending.pop(relp)
@@ -273,7 +357,9 @@ def _migrate_locked(here, root, res, now):
         s, d = here / rel, root / rel
         relp = rel.as_posix()
         try:
-            ours = d.is_file() and relp in pending and _sha(d) == pending[relp]
+            ours = d.is_file() and relp in pending and _fp_is(d, pending[relp])
+            if relp in KEEP_PLACE and ours and not _same(s, d):
+                ours = False  # 鍵は「このコピーが写した」でも置き換えない: 衝突の分岐へ回し、コピーの鍵を控えに残す
             if not d.exists() or (ours and not _same(s, d)):
                 # 複製→中身の照合→名前を直す(R2・R16)。途中で止まっても、半端なファイルが本来の名前で残らない。
                 # 一時ファイルの名前はプロセスごとに変える(同時に写す別のプロセスと同じ一時ファイルを奪い合わない・F3)
@@ -284,15 +370,23 @@ def _migrate_locked(here, root, res, now):
                 if _sha(tmp) != sha:
                     tmp.unlink()
                     raise OSError("複製の中身が元と一致しない")
-                pending[relp] = sha  # 名前を直す前に記録する(直した直後に止まっても、次の実行が自分の写しだと分かる)
+                pending[relp] = _fp(s, relp)  # 名前を直す前に記録する(直した直後に止まっても、次の実行が自分の写しだと分かる)。鍵は塩つき
                 save_pending()
                 os.replace(tmp, d)
                 res["copied"].append(relp)
+            elif relp in KEEP_PLACE and not d.is_symlink() and _blank(d) and not _blank(s):
+                if _fill_blank(s, d, root, relp, now):
+                    res["copied"].append(relp)
+                else:  # 空と見たあとに別の鍵が入った: そちらを守り、コピーの鍵は控えに残す
+                    keep = _stash(root, s, relp, f"コピー_{here.parent.name}_{here.name}", now)
+                    res["conflicts"].append(relp)
+                    res.setdefault("conflict_detail", []).append(
+                        {"file": relp, "reading": "置き場の鍵(空と見たあとに別の鍵が入った)", "other": str(keep), "decided": "置き場のまま(鍵は更新日時で置き換えない)"})
             elif not _same(s, d):
                 # 衝突: 更新日時が新しい側を置き場の正にする(場所や起動の順では決めない。2026-11-10 破壊検証2回目 N1)。
                 # 負けた側は上書きで失わず、置き場の 衝突の控え/ に由来つきで残す。元のフォルダのファイルは消さない
                 ms, md = s.stat().st_mtime, d.stat().st_mtime
-                if ms > md + STALE_SECONDS:
+                if ms > md + STALE_SECONDS and relp not in KEEP_PLACE:
                     keep = _stash(root, d, relp, "置き場にあった", now)
                     tmp = d.with_name(f"{d.name}.移行中.{os.getpid()}.{uuid.uuid4().hex[:8]}")
                     shutil.copy2(s, tmp)
@@ -310,8 +404,8 @@ def _migrate_locked(here, root, res, now):
                     keep = _stash(root, s, relp, f"コピー_{here.parent.name}_{here.name}", now)
                     res["conflicts"].append(relp)
                     res.setdefault("conflict_detail", []).append(
-                        {"file": relp, "reading": "置き場の内容" + ("(更新日時が新しい)" if md > ms + STALE_SECONDS else "(更新日時で決められないので、先に置き場へ入った方のまま)"),
-                         "other": str(keep), "decided": "新しい方" if md > ms + STALE_SECONDS else "決めていない"})
+                        {"file": relp, "reading": "置き場の内容" + ("(鍵は、コピーの更新日時が新しくても置き換えない)" if relp in KEEP_PLACE else "(更新日時が新しい)" if md > ms + STALE_SECONDS else "(更新日時で決められないので、先に置き場へ入った方のまま)"),
+                         "other": str(keep), "decided": ("置き場のまま(鍵は更新日時で置き換えない)" if relp in KEEP_PLACE else "新しい方" if md > ms + STALE_SECONDS else "決めていない")})
         except OSError as e:
             res["errors"].append(f"{relp}: {type(e).__name__}")
     # 照合: 元の全ファイルが、置き場に同じ中身であるか(衝突として残したものを除く)。1件でも欠けていれば移行済みにしない(R2)

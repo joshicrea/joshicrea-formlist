@@ -19,6 +19,7 @@ import json
 import re
 import shutil
 import time
+import unicodedata
 from pathlib import Path
 
 import placeholders
@@ -122,8 +123,82 @@ def _list_files(d):
     return out
 
 
+_SECRET_NAME = "計測キー.txt"  # 許可キーを兼ねる鍵。控えには残る(戻せるように)が、履歴の読み取り口からは返さない(2026-12-04 D-20261204-008)
+
+
+def _is_secret_name(name):
+    """鍵のファイル名か。大文字小文字・末尾のドット/空白・NTFS の別ストリーム表記(:…)の違いも同じ名前として扱う(Windows は同じファイルへ解決する)。"""
+    n = str(name).split(":")[0].rstrip(" .")
+    return n.casefold() == _SECRET_NAME.casefold()
+
+
+def _norm_name(s):
+    """欄名の比較用に揃える。全角半角(NFKC)・大文字小文字の違いは同じにし、空白・記号・結合記号(異体字セレクタなど)・書式文字は無いものとして扱う。
+    ハイフン・ダッシュ・マイナス(長音「ー」に似た字)は長音に寄せる。"""
+    out = []
+    for ch in unicodedata.normalize("NFKC", s):
+        cat = unicodedata.category(ch)
+        if cat == "Pd" or ch == "−":
+            out.append("ー")
+        elif cat[0] in ("Z", "P", "M") or cat in ("Cf", "Cc"):
+            continue
+        else:
+            out.append(ch)
+    return "".join(out).casefold()
+
+
+def _is_key_field(name):
+    """欄名が「計測キー」か(書き方の揺れは _norm_name で揃えて比べる)。"""
+    return isinstance(name, str) and _norm_name(name) == "計測キー"
+
+
+def sanitized_copy(obj):
+    """入れ子を含め「計測キー」欄を除いた複製(元は変えない)。深すぎて複製できないときは空の辞書(返さない側へ倒す)。画面の状態の返し口が使う"""
+    import copy
+    try:
+        c = copy.deepcopy(obj)
+        _strip_key_fields(c)
+        return c
+    except RecursionError:
+        return {}
+
+
+def _strip_key_fields(root_obj):
+    """辞書・配列の入れ子の中から、「計測キー」の欄を除く。深さで再帰しない(明示のスタックで辿る)。除いた欄が1つでもあれば True"""
+    found = False
+    stack = [root_obj]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, dict):
+            for k in [k for k in cur if _is_key_field(k)]:
+                cur.pop(k)
+                found = True
+            stack.extend(v for v in cur.values() if isinstance(v, (dict, list)))
+        elif isinstance(cur, list):
+            stack.extend(v for v in cur if isinstance(v, (dict, list)))
+    return found
+
+
+def _without_key_field(text):
+    """JSON の中(入れ子を含む)に「計測キー」の欄があれば、その欄を除いて返す(古い sender.json に手で書かれた鍵を返さない)。無ければ一字も変えず返す。
+    JSON でなければそのまま(ただし本文に鍵の欄名があれば None: 末尾のカンマなどで読めない手書きの JSON から、鍵を返さない)。
+    入れ子が深すぎて読めない・書き戻せないときも None(鍵の欄を除けない本文を、そのまま返さない)"""
+    try:
+        d = json.loads(text)
+    except ValueError:
+        return None if "計測キー" in _norm_name(text) else text
+    except RecursionError:
+        return None
+    try:
+        if _strip_key_fields(d):
+            return json.dumps(d, ensure_ascii=False, indent=1)
+    except RecursionError:
+        return None
+    return text
+
+
 def history(root, limit=50):
-    """控えの一覧(新しい順)。{id, at, files, manual}。中身は返さない。フォルダが無い・読めないときは空リスト。"""
+    """控えの一覧(新しい順)。{id, at, files, manual}。中身は返さない。フォルダが無い・読めないときは空リスト。鍵のファイル名は files に出さない。"""
     base = _versions_dir(root)
     try:
         dirs = [p for p in base.iterdir() if p.is_dir() and not p.is_symlink()]
@@ -140,7 +215,8 @@ def history(root, limit=50):
                 at = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(p.stat().st_mtime))
             except OSError:
                 at = ""
-        rows.append({"id": p.name, "at": at, "files": _list_files(p), "manual": p.name.startswith("手動_")})
+        files = [f for f in _list_files(p) if not _is_secret_name(f.rsplit("/", 1)[-1])]
+        rows.append({"id": p.name, "at": at, "files": files, "manual": p.name.startswith("手動_")})
     rows.sort(key=lambda r: (r["at"], r["id"]), reverse=True)
     return rows[:max(0, int(limit))]
 
@@ -154,14 +230,18 @@ def history_item(root, version_id, rel):
             return None
         if "\\" in rel or rel.startswith("/") or re.match(r"^[A-Za-z]:", rel) or ".." in rel.split("/") or "\x00" in rel:
             return None
+        if any(_is_secret_name(part) for part in rel.split("/")):
+            return None  # 鍵は返さない(入力の名前で止める)
         vdir = (_versions_dir(root) / version_id).resolve()
         target = (vdir / rel).resolve()
         if vdir not in target.parents or not target.is_file():
             return None
+        if any(_is_secret_name(part) for part in target.relative_to(vdir).parts):
+            return None  # 別名(短い名前など)で入力しても、解決した実ファイルの名前で止める
         try:
             target.relative_to(Path(root).resolve())  # シンボリックリンクで root の外を読ませない
         except ValueError:
             return None
-        return target.read_text(encoding="utf-8-sig")
+        return _without_key_field(target.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError, UnicodeDecodeError):
         return None

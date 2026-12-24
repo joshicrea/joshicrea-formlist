@@ -86,17 +86,45 @@ def read_key():
                 k = LEGACY_KEY_FILE.read_text(encoding="utf-8").strip()
             else:
                 k = os.environ.get("FORMLIST_TRACK_KEY", "").strip()
-        except OSError:
+        except (OSError, UnicodeDecodeError):  # utf-8 として読めない鍵ファイルも、鍵なし扱い(落とさない)。key_state が理由を分ける
             k = ""
         if KEY_OK.fullmatch(k):
             return k
     return ""
 
 
+def key_state():
+    """鍵の置き場(KEY_FILE)の状態を言葉で返す。値は返さない。'ok'(使える鍵がある=ファイルか環境変数) / 'missing'(ファイルが無い) / 'empty'(空白だけ) /
+    'malformed'(形が合わない・文字として読めない) / 'unreadable'(ファイルとして読めない)。案内の文言を分けるためだけに使う(拒否の判定は read_key のまま)"""
+    if read_key():
+        return "ok"
+    try:
+        raw = KEY_FILE.read_bytes()
+    except FileNotFoundError:
+        return "missing"
+    except OSError:
+        return "unreadable"
+    try:
+        text = raw.decode("utf-8").lstrip("﻿").strip()  # BOM だけのファイルも空
+    except UnicodeDecodeError:
+        return "malformed"
+    if not text:
+        return "empty"
+    return "ok" if KEY_OK.fullmatch(text) else "malformed"  # 形が合う鍵が入っているファイルを「壊れている」と案内しない(read_key が別の理由で空のときも)
+
+
+_KEY_STATE_LEAD = {  # 鍵が使えない理由の頭の一文(値は入れない)。無い場合は従来どおり
+    "empty": "置き場の計測キーが空です。",
+    "malformed": "置き場の計測キーの形が合わないため使えません(壊れている可能性があります)。",
+    "unreadable": "置き場の計測キーを読めません。",
+}
+
+
 def _secret():
     k = read_key()
     if not k:
-        raise RuntimeError("計測用の鍵がまだ入っていません。計測キーだけを入れ直します(設定の文は貼り直しません)。Claude Code に「送信元の設定のうち計測キーだけを入れ直したい」と伝えて、担当者から届いた計測キーを貼って送るか、「3 送る」の画面の「送信元」の行の「直す」を押して、「計測キー」の欄に入れて「この送信元を保存」を押します。鍵が無いと、開封を数えられない専用リンクになるため、資料URLは保存しません")
+        lead = _KEY_STATE_LEAD.get(key_state(), "計測用の鍵がまだ入っていません。")
+        raise RuntimeError(lead + "計測キーだけを入れ直します(設定の文は貼り直しません)。Claude Code に「送信元の設定のうち計測キーだけを入れ直したい」と伝えて、担当者から届いた計測キーを貼って送るか、「3 送る」の画面の「送信元」の行の「直す」を押して、「計測キー」の欄に入れて「この送信元を保存」を押します。鍵が無いと、開封を数えられない専用リンクになるため、資料URLは保存しません")
     return k.encode("utf-8")
 
 

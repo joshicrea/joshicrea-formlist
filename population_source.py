@@ -96,10 +96,36 @@ def industry_names():
     return set(ROUTE_INDUSTRY.values()) | {i for i, _ in NAME_WORDS} | {"自治体・公共・団体"}
 
 
+ALL_INDUSTRIES = "全業種"  # 画面で業種を選ばなかったときの名前。業種で絞らず、ホームページの分かる会社を全部出す
+BIG_DB_BYTES = 200 * 2**20  # これより大きいDBは件数を数えない(配布用は1MB未満、保守PCの母集団DBは数GB)
+
+
+def data_info(db_path=None):
+    """画面に出す、この PC の一覧の状況。データが無ければ available=False。読めなければ理由を error に入れる(0件と区別する)"""
+    path = Path(db_path) if db_path else default_db()
+    if not path.is_file():
+        return {"available": False, "companies": 0, "error": ""}
+    try:
+        con = connect(path)
+        try:
+            if path.stat().st_size > BIG_DB_BYTES:  # 保守PCの約100万社のDB: 数え上げは重いので、有無だけ見る(件数は 0=数えていない)
+                has = con.execute("SELECT 1 FROM homepage LIMIT 1").fetchone()
+                return {"available": bool(has), "companies": 0, "error": ""}
+            n = con.execute("SELECT COUNT(DISTINCT corporate_number) FROM homepage").fetchone()[0]
+        finally:
+            con.close()
+    except Exception as e:  # 壊れている・使用中。無いことにはしない
+        return {"available": False, "companies": 0, "error": f"{type(e).__name__}: {e}"}
+    return {"available": n > 0, "companies": n, "error": ""}
+
+
 def search_area(area, industry, limit, db_path=None, require_url=True):
     """本体が受け取る地域の書き方(「東京都江東区」「東京23区」「東京都江東区豊洲」など)で引く。
-    都道府県の無い地名は、どの県か決められないので断る。町名は住所に含まれる会社に絞る。"""
-    if industry not in industry_names():
+    都道府県の無い地名は、どの県か決められないので断る。町名は住所に含まれる会社に絞る。
+    industry が ALL_INDUSTRIES(または空)なら業種で絞らない。"""
+    if industry == ALL_INDUSTRIES:
+        industry = ""
+    if industry and industry not in industry_names():
         raise ValueError(f"「{industry}」は公開データと会社名では判定できません。判定できる業種: " + "、".join(sorted(industry_names())))
     plans = []
     for it in subareas._parse(area):
@@ -218,7 +244,7 @@ def search(pref, city="", industry="", limit=100, db_path=None, require_url=Fals
                 continue
             own = [(u, m) for u, _, m in pages if not is_listing_page(u)]
             url = min((u for u, m in own if m == "number"), key=lambda u: (len(u), u), default="")  # 複数あるときは短い方(入口のページのことが多い)
-            url_route = "public" if url else ""
+            url_route = ("maps_name" if any(u == url and r == "maps_name" for u, r, m in pages) else "public") if url else ""  # 地図の会社名検索で見つけたURLは法人番号サイト由来と書かない
             if not url:
                 url = _overture(con, number, has_overture)
                 if is_listing_page(url):
@@ -235,7 +261,7 @@ def search(pref, city="", industry="", limit=100, db_path=None, require_url=Fals
                 "url": url,
                 "url_candidate": candidate,
                 "url_route": url_route,
-                "source": "法人番号公表サイトとOverture Mapsを加工" if url_route == "overture" else "法人番号公表サイトほか公開データを加工",
+                "source": {"overture": "法人番号公表サイトとOverture Mapsを加工", "maps_name": "法人番号の会社名でGoogleマップを検索して見つけたURLを加工"}.get(url_route, "法人番号公表サイトほか公開データを加工"),
                 "source_key": "population",
                 "source_detail": f"法人番号={number}",
                 "osm_ref": "",

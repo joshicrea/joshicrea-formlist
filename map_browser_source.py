@@ -219,6 +219,10 @@ class TransientFetchError(RuntimeError):
     """この1検索だけの失敗(通信・一時的な不具合)。ほかの検索は続けてよい"""
 
 
+class RouteInterpreted(TransientFetchError):
+    """検索語が経路の指定と読まれ、経路案内(/maps/dir/)が開いた(社名の「.to」等)。同じ検索語では何度やっても一覧は出ない"""
+
+
 def _classify_failed_page(pg):
     """結果の一覧が出なかった画面を見て、blocked(確認画面・回数制限)/ empty(結果0件)/ place(1件だけで施設ページへ直行)/ other に分ける"""
     try:
@@ -228,6 +232,8 @@ def _classify_failed_page(pg):
         return "other"
     if "/sorry/" in url or "unusual traffic" in text or "通常と異なるトラフィック" in text or "ロボットではありません" in text:
         return "blocked"
+    if "/maps/dir/" in url:
+        return "route"
     if "/maps/place/" in url:
         return "place"  # 結果が1件だけのときは、一覧を経ずに施設ページへ移る
     if "一致する結果が見つかりませんでした" in text or "No results found" in text or "見つかりませんでした" in text:
@@ -344,6 +350,8 @@ def _fetch_google_once(area_name, term, log, limit=20, stats=None):
                             stats.update(empty=1)
                         log(f"  「{q}」は、Googleマップで結果が0件でした（失敗ではありません）")
                         return []
+                    if kind == "route":
+                        raise RouteInterpreted(f"「{q}」は経路の指定と読まれ、検索結果でなく経路案内が開きました: {last!r}")
                     raise TransientFetchError(f"Google マップが開けない・結果が出ない（通信の失敗か、一時的な不具合です）: {last!r}")
             cards = pg.locator(card_sel)
             card_scroll = _count_cards_with_scroll(pg, cards, limit)

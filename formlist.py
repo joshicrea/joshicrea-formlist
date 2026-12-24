@@ -12,9 +12,11 @@ import argparse
 import csv
 import datetime as dt
 import hashlib
+import json
 import re
 import unicodedata
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event, Lock
@@ -252,10 +254,10 @@ def judge_hp(r, res):
     if searched:
         r["ev_text"] = f"検索で発見・{ev}：{why}" if ev else "検索で発見・照合なし"
     elif r.get("source_key") == "population":
-        label = "地図データと突き合わせたHP" if r.get("url_route") == "overture" else "公開データに登録のHP"
+        label = {"overture": "地図データと突き合わせたHP", "maps_name": "Googleマップの会社名検索で見つけたHP"}.get(r.get("url_route"), "公開データに登録のHP")
         r["ev_text"] = label + "（" + (ev or "照合なし") + (f"：{why}" if ev == "不一致" else "") + "）"
-        if ev not in hp_verify.STRONG and r.get("url_route") == "overture":
-            r["discard"] = f"{ev or '照合なし'}: 地図データの候補は、住所か電話が合うサイトだけを使う"  # 法人番号の無い突き合わせなので、合わなければ使わない
+        if ev not in hp_verify.STRONG and r.get("url_route") in ("overture", "maps_name"):
+            r["discard"] = f"{ev or '照合なし'}: 地図データの候補は、住所か電話が合うサイトだけを使う"  # 法人番号で確かめた URL ではないので、合わなければ使わない(地図の会社名検索の URL も同じ)
         if ev not in hp_verify.STRONG:  # 公開データの住所は紹介サイトや本部のページのことがある。電話か住所が合わない行は、確認なしでは送らない
             r["source"] += " + 公開データのHPは照合が弱い(要確認・補完扱い)"
     else:
@@ -890,14 +892,15 @@ def missed_total(m=None):
     return m["unreadable"] + m["place_missed"] + m["bad_name"]  # cut_short(一覧が上限前に止まった)は、店がそれだけしか無い場合と見分けられないので数えない
 
 
-def build_funnel(fetched, no_url_first, with_url, large_excluded, cut, examined, dropped, refused, checked):
+def build_funnel(fetched, no_url_first, with_url, large_excluded, cut, examined, dropped, refused, checked, contact_found=None, auto_sendable=None):
     """この回の段階別の件数(どこで何社が落ちたか)。画面の「結果を見る」に出す。各行は別々に数えた件数で、足し引きで合うとは限らない
     (同じ店が複数の理由で外れることがある)。label と n と、読み方の note"""
     counts = {}
     for r in checked:
         counts[r.get("verdict") or "未判定"] = counts.get(r.get("verdict") or "未判定", 0) + 1
     f = [
-        {"label": "地図などで取れた店・施設", "n": fetched, "note": f"エリア外として外した {RUN_STATS.get('out_of_area', 0)}件、同じ店の重複として1件にまとめた {RUN_STATS.get('duplicate_places', 0)}件は、この数に入っていません"},
+        {"label": "地図などで取れた店・施設", "n": fetched, "note": f"エリア外として外した {RUN_STATS.get('out_of_area', 0)}件、同じ店の重複として1件にまとめた {RUN_STATS.get('duplicate_places', 0)}件は、この数に入っていません"
+         + (f"。前回の途中保存から取り戻した {RUN_STATS.get('fetched_restored', 0)}件を含みます" if RUN_STATS.get("fetched_restored") else "")},
         {"label": "ホームページが分かった", "n": with_url, "note": "同じホームページの店は1社にまとめたあとの数"},
         {"label": "ホームページが分からない", "n": no_url_first, "note": "名前での検索でも、電話・住所が合うホームページを見つけられなかった店"},
     ]
@@ -912,6 +915,10 @@ def build_funnel(fetched, no_url_first, with_url, large_excluded, cut, examined,
         f.append({"label": "営業お断りの表示があった", "n": refused, "note": "送らないリストに入れ、一覧から外しました"})
     for k, v in sorted(counts.items(), key=lambda kv: -kv[1]):
         f.append({"label": f"判定: {k}", "n": v, "note": ""})
+    if contact_found is not None:  # 2つの数を並べて出す(目標の数え方は「連絡先が見つかった会社」のまま。2026-11-02 確定・2026-12-03 に変えないと確認)
+        f.append({"label": "連絡先が見つかった会社（目標の数え方）", "n": contact_found, "note": "問い合わせフォームかメールアドレスが見つかった会社。ホームページが会社のものかの確認前の数です"})
+    if auto_sendable is not None:
+        f.append({"label": "そのまま送れる会社（自動送信の対象）", "n": auto_sendable, "note": "ホームページの照合などの送る前の関門を通った会社。送れる件数はこの数です"})
     return f
 
 
@@ -1020,7 +1027,8 @@ def summarize_sendable(csv_path, fetched, checked, no_url):
         mail_reasons[why.split(":")[0]] = mail_reasons.get(why.split(":")[0], 0) + 1
     c.update(mail_only=mail_only, mail_sendable=mail_only - len(mail_skips), mail_reasons=mail_reasons)
     log("\n=== 件数の内訳(候補から自動送信の対象まで) ===")
-    log(f"地図・リストの候補: {c['fetched'] + outside}件")
+    restored = RUN_STATS.get("fetched_restored", 0)
+    log(f"地図・リストの候補: {c['fetched'] + outside}件" + (f"（うち、前回の途中保存から取り戻した {restored}件）" if restored else ""))
     if outside:
         log(f"  住所が指定エリアの外で除外: {outside}件")
     log(f"  ホームページ不明: {c['no_url'] - dropped}件 / 検索で見つけたHPが別会社の疑いで捨てた: {dropped}件")
@@ -1059,7 +1067,8 @@ def summarize(fetched, checked, no_url, refused=0):
         counts[r["verdict"]] = counts.get(r["verdict"], 0) + 1
     refuse = refused
     log("\n=== 結果 ===")
-    log(f"地図・リストから見つかった会社: {fetched}件")
+    restored = RUN_STATS.get("fetched_restored", 0)
+    log(f"地図・リストから見つかった会社: {fetched}件" + (f"（うち、前回の途中保存から取り戻した {restored}件）" if restored else ""))
     log(f"  ホームページが分かった会社（同じHPの重複を除く）: {len(checked)}件を調べました / ホームページ不明: {len(no_url)}件")
     sup = sum("補完" in r["source"] for r in checked)
     if sup:
@@ -1284,11 +1293,75 @@ def prefetch_google(area, units, limit, workers, block_check=None, stop_check=No
 CHECK_PER_SENDABLE = 2  # 暫定(実測の根拠なし): 「あと何社」に対して、一度に調べる候補の数の倍率。小さすぎると調べ直しの回が増え、大きすぎると目標を超えて調べる。結果の件数には影響しない(超えた分は出力に入れない)
 
 
+def _google_jobs(area, units):
+    """Googleマップで実行する検索(検索語, 町名)の一覧。prefetch_google の検索の一覧と同じ並び"""
+    subs = subareas.split(area)
+    return list(dict.fromkeys((term, sub) for ind, kw in units if kw or ind not in NO_MAP
+                              for term in ([kw] if kw else map_terms(ind)) for sub in subs))
+
+
 def _google_job_count(area, units):
     """Googleマップで実行する検索(検索語×町名)の総数。prefetch_google の検索の一覧と同じ数え方"""
-    subs = subareas.split(area)
-    return len(dict.fromkeys((term, sub) for ind, kw in units if kw or ind not in NO_MAP
-                             for term in ([kw] if kw else map_terms(ind)) for sub in subs))
+    return len(_google_jobs(area, units))
+
+
+def job_was_run(part):
+    """prefetch_google が返した1検索の結果が「実際に流した検索」かどうか。
+    流していない: 上限・0件の続き・止める指示で実行しなかった(NotRun)、Googleに止められた(GoogleBlocked とその仲間)、
+    ほかの検索が止まったので実行しなかった(その文言で始まる RuntimeError)、結果そのものが無い(None)。
+    流した: 店の一覧(0件を含む)、その検索だけの失敗(ほかの例外)。失敗を流した側に数えるのは、これまでの動きのまま"""
+    if part is None or isinstance(part, (NotRun, map_browser_source.GoogleBlocked)):
+        return False
+    if isinstance(part, BaseException) and str(part).startswith("ほかの検索が止まった"):
+        return False
+    return True
+
+
+def ran_job_count(jobs, pre):
+    """この回に割り当てた検索(jobs = [(検索語, 町名), ...])のうち、先頭から続けて実際に流した本数。
+    流していない検索に当たったら、そこで数えるのをやめる。探索履歴の「終えた検索」をここまでしか進めないので、
+    流していない検索が次回の「続きから」で飛ばされない(2026-12-02。横浜市の記録で、流した検索1本に対し「終えた検索2本」になっていた)。
+    pre は prefetch_google の戻り {(単位の番号, 検索語, 町名): 店の一覧か例外}。
+    見ていないもの: 流していない検索のあとに流した検索がある並び(その分は次回もう一度流す。同じ店は履歴で除かれる)"""
+    by_job = {}
+    for (_ui, term, sub), part in pre.items():
+        by_job.setdefault((term, sub), part)
+    n = 0
+    for job in jobs:
+        if not job_was_run(by_job.get(tuple(job))):
+            break
+        n += 1
+    return n
+
+
+def loop_stop_reason(sendable, limit, use_google, google_blocked, stop_asked, pos, n_all, state_g, stalled, run_cap_reached=False):
+    """探して調べる繰り返しを止める理由を1つ返す(続けるなら空文字)。止まった理由を画面と記録に同じ言葉で出すために、判定をここに集める。
+    目標に届いた/止める指示/地図を使わない/地図が止められた/候補の上限/0件が続いた/検索を使い切った/流せない回が続いた の順に見る"""
+    if sendable >= limit:
+        return f"目標に届きました（送れる会社 {sendable}社・目標 {limit}社）"
+    if stop_asked:
+        return "止める指示が出ました"
+    if not use_google:
+        return "地図の検索を使わない指定のため、1回で終わりました"
+    if google_blocked:
+        return "地図の側で一時的に止められました"
+    if state_g.get("budget_stop"):
+        return "候補の上限に達しました（目標には届いていません）"
+    if state_g.get("auto_stop"):
+        return "0件の検索が続いたため、自動で止めました（目標には届いていません）"
+    if pos >= n_all:
+        return f"検索を使い切りました（{n_all}本・目標には届いていません）"
+    if run_cap_reached:
+        return f"1回の依頼で流す検索の上限（{plan.MAX_SEARCHES_PER_RUN}本）に達しました。同じ地域・業種でもう一度頼むと、続きから探します（目標には届いていません）"
+    if stalled >= 2:
+        return "検索を割り当てても1本も流せない回が2回続いたため止めました（目標には届いていません）"
+    return ""
+
+
+def history_excluded_keys(rows, ng_store=None):
+    """探索履歴に「対象外」として残す会社の鍵。送れない会社のうち、取得の失敗だけは入れない
+    (ホームページを開けなかっただけの会社を、次回以降も外し続けないため。途中の保存と最後の保存で同じ決まりにする)"""
+    return {k: "excluded" for c in rows if not is_sendable_row(c, ng_store) and c.get("verdict") != "取得失敗" for k in history_keys(c)}
 
 
 def is_sendable_row(c, ng_store=None):
@@ -1444,6 +1517,10 @@ def _main(budget=None):
     cache = {}  # 調べ終えた会社(行の識別子 -> 調べた行)。小分けの途中で調べた分を、最後の出力まで持ち越す
     hist_key, hist_prev, hist_state = "", None, {}  # 探索履歴(Googleマップで探す回だけ使う。hist_state は集める段階の進み具合)
     hist_carry = 0  # 前回の送れる会社のうち、今回の目標から引いた数
+    hist_started = time.time_ns()  # この実行の開始時刻。検索の数が違う保存どうしで、あとに始まった実行の計画を履歴に残すために渡す
+    hist_gen = None  # この実行が始まったときの履歴の世代番号。「最初からやり直す」より前に始まった古い画面の保存を、履歴が断るために渡す
+    hist_restored_ids = set()  # 前回の途中保存から取り戻した行の印(表示だけで使う。件数の計算は変えない)
+    RUN_STATS["fetched_restored"] = 0
     sendable = 0
 
     if a.source and "google_places_text" in a.source:
@@ -1496,7 +1573,7 @@ def _main(budget=None):
                 log(f"  [業種] 「{i}」は探しません。{industries.retired_reason(i)}")
         inds = list(dict.fromkeys(industries.canonical(i) for i in inds if not industries.retired_reason(i)))
         for ind in inds:
-            if ind not in INDUSTRIES and ind not in MAP_TERMS:
+            if ind not in INDUSTRIES and ind not in MAP_TERMS and not (ind == "全業種" and a.source == ["population"]):
                 log(f"  [業種] 「{ind}」は業種の一覧にありません。この言葉をそのままGoogleマップで探します（地図で引きにくい言葉だと、関係の薄い店が混ざるか、ほとんど出ません）")
         units = [(i, None) for i in inds] + [("キーワード", k) for k in (a.keyword or [])]
         until = google_block_active() if "google" in (a.source or ["google"]) else ""
@@ -1512,8 +1589,10 @@ def _main(budget=None):
             try:
                 if a.restart_search:
                     search_history.forget(OUT_DIR, hist_key)
+                    hist_gen = search_history.generation(OUT_DIR, hist_key)  # forget のあとに読む(自分の保存は断られない)
                     log("[続き] 「最初からやり直す」が指定されたので、前回までの探索履歴を捨てて、最初から集めます")
                 else:
+                    hist_gen = search_history.generation(OUT_DIR, hist_key)
                     hist_prev = search_history.load(OUT_DIR, hist_key)
                     hist_plan = search_history.resume_plan(hist_prev, n_all, a.limit)
             except Exception as e:  # 履歴が読めなくても探せる。最初から集める
@@ -1535,6 +1614,21 @@ def _main(budget=None):
             hist_carry = hist_plan["carry"]
             a.limit = max(1, a.limit - hist_carry)  # 前回の分と合わせて目標に届く(今回の目標=残り)
         hist_new = {}  # 今回調べた会社 {鍵: sendable|excluded}
+        restore_all = hist_plan.get("restore", []) if hist_key else []
+        restored = [r for r in restore_all if r.get("_budget_line_id") and r.get("url") and r.get("name")]
+        if len(restored) < len(restore_all):  # 形の足りない行は取り戻せない(続きの処理が落ちるため)。黙って消さず、件数を出す
+            log(f"[続き] 取り戻せない形の行が {len(restore_all) - len(restored)}件ありました(url か会社名が無い)。その会社は、今回の出力には入りません")
+        if restored:
+            # 前回、強制終了で出力が書かれる前に止まった。終えた検索で見つかっていた送れる会社の行を、今回の出力に取り戻す。
+            # 調べ直さない(cache に入れる)・取得し直した同じ会社を重ねない(鍵を除く会社の鍵に足す)。終えた検索の次から始める(hist_plan["start"])
+            for r in restored:
+                cache[r["_budget_line_id"]] = r
+            rows += restored
+            hist_plan["skip"] = set(hist_plan["skip"]) | {k for r in restored for k in history_keys(r)}
+            RUN_STATS["history_restored"] = len(restored)
+            hist_restored_ids = {r["_budget_line_id"] for r in restored}
+            log(f"[続き] 前回、出力が書かれる前に止まったため、終えた検索で見つかっていた送れる会社 {len(restored)}社を、今回の出力に取り戻しました")
+            sendable, _left0 = check_step(rows, a, ng_store, budget, cache)  # 取り戻した分を、目標の数に入れる
 
         def collect(pre, rnd):
             """この回のGoogleマップの結果(と、最初の回は地図データ osm)から、候補の行を作る"""
@@ -1626,17 +1720,25 @@ def _main(budget=None):
 
         if use_google:
             log(f"\n目標: 送れる会社（問い合わせフォームかメールアドレスが見つかった会社）{a.limit}社。候補は最大{a.fetch_limit}件まで集めて調べます。"
-                f"検索は全部で{n_all}件あり、目標まであと何社かに合わせて、少しずつ探しては調べるを繰り返します")
+                f"検索は全部で{n_all}件あり、目標まであと何社かに合わせて、少しずつ探しては調べるを繰り返します"
+                + (f"。1回の依頼で流すのは最大{plan.MAX_SEARCHES_PER_RUN}本までで、残りは同じ地域・業種でもう一度頼むと続きから探します"
+                   if n_all - hist_plan["start"] > plan.MAX_SEARCHES_PER_RUN else ""))
         pos, rnd, state_g = hist_plan["start"], 0, {}
+        run_start = pos  # この依頼で流しはじめた位置(前回までの続きから始まるときも、ここからの本数で上限を数える)
         round_start = pos  # 最後に始めた回の開始位置(調べ残しがあるとき、履歴の「終えた検索」をここへ戻す)
+        all_google_jobs = _google_jobs(area, units) if use_google else []
+        stalled = 0  # 検索を割り当てたのに1本も流せなかった回の続き(止まる理由が立たないまま同じ回を繰り返さないための歯止め)
         while True:
             pre = {}
-            if use_google and pos < n_all and "google" not in blocked:
-                rp = plan.round_plan(a.limit - sendable, a.parallel, n_all - pos)
+            cap_left = plan.MAX_SEARCHES_PER_RUN - (pos - run_start)  # 1回の依頼で流せる検索の残り(流した検索だけを数える)
+            if use_google and pos < n_all and cap_left > 0 and "google" not in blocked and sendable < a.limit:
+                rp = plan.round_plan(a.limit - sendable, a.parallel, min(n_all - pos, cap_left))
                 pre = prefetch_google(area, units, a.limit, rp["workers"], block_check=google_block_active, stop_check=stop_requested,
                                       fetch_limit=a.fetch_limit, job_range=(pos, pos + rp["searches"]), read_limit=rp["read_limit"], state=state_g)
                 round_start = pos
-                pos += rp["searches"]
+                ran = ran_job_count(all_google_jobs[pos:pos + rp["searches"]], pre)  # 実際に流した検索だけを「終えた」に数える
+                stalled = stalled + 1 if ran == 0 else 0
+                pos += ran
             got_rows = collect(pre, rnd)
             if hist_key:
                 for r in got_rows:
@@ -1652,18 +1754,32 @@ def _main(budget=None):
             sendable, _left = check_step(rows, a, ng_store, budget, cache)
             hist_state.update(pos=pos, left=_left, round_start=round_start, n_all=n_all)
             if hist_key:
-                # 小分けの保存: 回ごとに「対象外と分かった会社」だけを残す。終えた検索の数は進めない(リストを出す前に止まったら、送れる会社を取り逃がすため)。
-                # 途中で止まっても、次回は対象外の会社をもう一度調べずに済む
+                # 回ごとの保存(2026-12-04): 「対象外と分かった会社」と「送れる会社の行(partial_rows)」を、終えた検索の数と同じ1回の書き込みで残す。
+                # 以前は送れる会社の行を終了時にしか保存せず、終えた検索の数も進めなかったため、強制終了(PCの再起動など)で終えた検索の結果が全部失われた。
+                # 保存が済んだ回だけ、終えた検索の数が進む(同じ書き込みの中なので、進めたのに行が無い状態にならない)。次の再開は、行を出力に取り戻して続きから始める
                 try:
-                    part = {k: "excluded" for c in cache.values() if not is_sendable_row(c, ng_store) and c.get("verdict") != "取得失敗" for k in history_keys(c)}  # 取得の失敗は対象外ではない(途中で落ちた回の失敗を、次回以降も外し続けない)
-                    if part:
+                    part = history_excluded_keys(cache.values(), ng_store)  # 取得の失敗は対象外ではない(途中で落ちた回の失敗を、次回以降も外し続けない)
+                    send_rows = [c for c in cache.values() if is_sendable_row(c, ng_store)]
+                    jobs_mid = pos if _left == 0 else round_start  # 調べ残しがあれば、その回の検索をもう一度やる(最後の保存と同じ決まり)
+                    try:
+                        json.dumps(send_rows, ensure_ascii=False)
+                    except (TypeError, ValueError) as e:  # 保存できない行があるときは、終えた検索の数を進めない(従来の動き。取り逃がさない側に倒す)
+                        log(f"（送れる会社の行を途中保存できませんでした。終えた検索の数は進めません: {e!r}）")
+                        send_rows = None
+                    if part or send_rows:
                         p0 = hist_prev or {}
-                        search_history.save(OUT_DIR, hist_key, search_history.make_entry(
-                            hist_prev, p0.get("jobs_done", 0), n_all, part, p0.get("sendable_prev", 0), bool(p0.get("goal_reached"))))
+                        if search_history.save(OUT_DIR, hist_key, search_history.make_entry(
+                            hist_prev, jobs_mid if send_rows is not None else p0.get("jobs_done", 0), n_all, part,
+                            p0.get("sendable_prev", 0), bool(p0.get("goal_reached")),
+                            partial_rows=send_rows if send_rows is not None else p0.get("partial_rows"), midrun=True, gen=hist_gen, started=hist_started)) is False:  # 保存できない回は、前回までの行を持ち越す。途中保存は目標・前回の数を動かさない
+                            log("[続き] 途中の保存は、別の画面が「最初からやり直す」を選んだあとのため書きませんでした")
                 except Exception as e:
                     log(f"（探索履歴の途中保存ができませんでした: {e!r}）")
-            if (sendable >= a.limit or not use_google or "google" in blocked or stop_requested() or pos >= n_all
-                    or state_g.get("auto_stop") or state_g.get("budget_stop")):
+            stop_why = loop_stop_reason(sendable, a.limit, use_google, "google" in blocked, stop_requested(), pos, n_all, state_g, stalled,
+                                        run_cap_reached=(pos - run_start) >= plan.MAX_SEARCHES_PER_RUN)
+            if stop_why:
+                RUN_STATS["stop_reason"] = stop_why  # 止まった理由を1つ残す(目標に届いた/検索を使い切った/候補の上限/止められた など。画面と記録で同じ言葉を使う)
+                log(f"\n  検索を止めた理由: {stop_why}")
                 break
             log(f"\n  ここまでに送れる会社は{sendable}社（目標{a.limit}社）。あと{a.limit - sendable}社分、さらに探します")
     if a.overture_file:
@@ -1681,6 +1797,10 @@ def _main(budget=None):
         log(f"\n地図の検索 {m['searches']}回: 取れた店 {m['rows']}件 / 読めなかった店 {m['unreadable']}件・名前を読めなかった店 {m['bad_name']}件 / 上限の件数に届く前に一覧が止まった検索 {m['cut_short']}回 / "
             f"結果1件で施設ページに直行して読めなかった検索 {m['place_missed']}回 / 結果0件の検索 {m['empty']}回")
     fetched = len(rows)
+    # 取り戻した行も rows に入っている。段階別の数(引き算)は fetched のままにして、表示だけ「うち取り戻した分」を別に書く。重複除去で残った行だけ数える
+    fetched_restored = sum(1 for r in rows if r.get("_budget_line_id") in hist_restored_ids)
+    fetched_new = fetched - fetched_restored  # 今回の検索で取れた店
+    RUN_STATS["fetched_restored"] = fetched_restored
     if fetched == 0:
         failed_runs = RUN_STATS.get("fetch_failed", 0) > 0 or bool(blocked)
         if stop_requested():
@@ -1713,6 +1833,7 @@ def _main(budget=None):
         write_run_summary("all_large", area=a.area, fetched=fetched, blocked=sorted(blocked))
         return 1
     examined = [cache[t["_budget_line_id"]] for t in targets if t["_budget_line_id"] in cache]
+    contact_before_cut = sum(1 for c in examined if is_sendable_row(c, ng_store))  # 出力を目標数で切る前の数。contact_found は切ったあとの数で、目標に届いた回は常に目標数ちょうどになる(実際に何社集まったかを残す)
     checked, n_send = [], 0
     for c in examined:  # 送れる会社が目標数に届いたところまでを出力に入れる(最後の回で調べすぎた分は入れない)
         if n_send >= a.limit:
@@ -1754,23 +1875,34 @@ def _main(budget=None):
     summarize(fetched, checked, no_url, refused=len(refused))
     x, c = write_outputs(checked, no_url, label)
     log(f"\n保存しました:\n  {x}\n  {c}")
+    stage_counts = {}
     try:
-        summarize_sendable(c, fetched, checked, no_url)
+        stage_counts = summarize_sendable(c, fetched, checked, no_url) or {}
     except Exception as e:  # 件数の内訳が出せなくても、収集の結果は保存済み。理由を残す
         log(f"件数の内訳を出せませんでした: {e!r}")
     reached = sum(1 for r in checked if is_sendable_row(r, ng_store))
+    auto_ok = stage_counts.get("sendable")  # そのまま送れる会社(自動送信の対象)。内訳が出せなかった回は None(0と区別する)
+    log(f"\n2つの数: 連絡先が見つかった会社 {reached}社（目標の数え方）"
+        + (f" / うち、そのまま送れる会社（自動送信の対象） {auto_ok}社" if auto_ok is not None else " / そのまま送れる会社は数えられませんでした"))
     if reached >= a.limit:
         log(f"\n目標どおり、送れる会社（問い合わせフォームかメールアドレスが見つかった会社）を{reached}社そろえました")
     else:
-        why = "止める指示で止めたため" if stop_requested() else ("候補を集める上限（検索する数の上限）に達したため" if (RUN_STATS.get("auto_stopped_budget") or fetched >= a.fetch_limit) else "探せる範囲の候補を調べ尽くしたため")
+        why = "止める指示で止めたため" if stop_requested() else ("候補を集める上限（検索する数の上限）に達したため" if (RUN_STATS.get("auto_stopped_budget") or fetched_new >= a.fetch_limit) else "探せる範囲の候補を調べ尽くしたため")
         log(f"\n送れる会社は{reached}社で、目標の{a.limit}社には届きませんでした（{why}）。検索する数の上限を増やすか、場所・業種を広げて探し直してください")
     if hist_key and hist_state:  # 探索履歴を保存する。調べ済み=出力した会社+対象外になった会社(目標数で切り捨てた送れる会社は次回に拾えるよう入れない)
         try:
-            newly = {k: "excluded" for c in cache.values() if not is_sendable_row(c, ng_store) for k in history_keys(c)}
+            newly = history_excluded_keys(cache.values(), ng_store)  # 最後の保存でも、取得の失敗は対象外に入れない(途中の保存と同じ決まり。2026-12-02)
             newly.update({k: "sendable" for r in checked if is_sendable_row(r, ng_store) for k in history_keys(r)})
             jobs_done = hist_state["round_start"] if hist_state["left"] > 0 else hist_state["pos"]  # 調べ残しがあれば、その回の検索をもう一度やる
-            search_history.save(OUT_DIR, hist_key, search_history.make_entry(
-                hist_prev, jobs_done, hist_state["n_all"], newly, hist_carry + reached, reached >= a.limit))
+            out_ids = {r.get("_budget_line_id") for r in checked}
+            leftover = [c for c in cache.values() if is_sendable_row(c, ng_store) and c.get("_budget_line_id") not in out_ids]  # 目標を超えて出力しなかった送れる会社
+            try:
+                json.dumps(leftover, ensure_ascii=False)
+            except (TypeError, ValueError):
+                leftover = list((hist_prev or {}).get("partial_rows") or [])  # 保存できないときは、前回までの行だけ持ち越す
+            if search_history.save(OUT_DIR, hist_key, search_history.make_entry(
+                hist_prev, jobs_done, hist_state["n_all"], newly, hist_carry + reached, reached >= a.limit, partial_rows=leftover, gen=hist_gen, started=hist_started)) is False:
+                log("[続き] 探索履歴は、別の画面が「最初からやり直す」を選んだあとのため書きませんでした")
         except Exception as e:  # 履歴が書けなくても、探した結果は壊さない
             log(f"（探索履歴を保存できませんでした。次回は最初から集めます: {e!r}）")
     failed_some = RUN_STATS.get("fetch_failed", 0) > 0 or bool(blocked)
@@ -1781,7 +1913,12 @@ def _main(budget=None):
                       history_note=RUN_STATS.get("history_note", ""),
                       history_resumed=bool(RUN_STATS.get("resumed_from_history")), history_skipped=RUN_STATS.get("history_skipped", 0),
                       history_prev_checked=len((hist_prev or {}).get("checked") or {}), history_carry=hist_carry,
-                      funnel=build_funnel(fetched, no_url_first, len(deduped_before_limit), large_excluded, cut, len(targets), len(dropped), len(refused), checked))
+                      history_restored=RUN_STATS.get("history_restored", 0),
+                      fetched_restored=fetched_restored, fetched_new=fetched_new,
+                      contact_found=reached, auto_sendable=auto_ok, stop_reason=RUN_STATS.get("stop_reason", ""),
+                      contact_found_before_cut=contact_before_cut, examined_over_limit=over,
+                      funnel=build_funnel(fetched, no_url_first, len(deduped_before_limit), large_excluded, cut, len(targets), len(dropped), len(refused), checked,
+                                          contact_found=reached, auto_sendable=auto_ok))
     return 0
 
 

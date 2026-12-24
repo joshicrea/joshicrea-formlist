@@ -706,7 +706,12 @@ def message_info():
     # uses: 画面の1つの印。その業種に「業種ごとの文面」(業種名.txt か、割り当て済みのパターン)が使われるか、「標準」か(D-8。専用とパターンを分けて見せない)
     uses = {n: ("業種ごと" if (n in have or n in texts) else "標準") for n in names}
     mt = max([f.stat().st_mtime for f in MSG.glob("*.txt")] or [0]) if MSG.exists() else 0  # 画面が「文面が変わったか」を見分け、保存先と最終更新を利用者に見せる
-    return {"msg_dir": str(MSG), "msg_mtime": time.strftime("%m/%d %H:%M:%S", time.localtime(mt)) if mt else "", "expand_on": not (MSG / autosend.EXPAND_OFF).exists(), "industries": {n: ("専用" if n in have else "標準") for n in names}, "uses": uses,
+    try:
+        smt = SENDER.stat().st_mtime
+    except OSError:
+        smt = 0  # 送信元の最終更新(時刻だけ。中身は読まない)。画面の最上部の1行に出す
+    return {"msg_dir": str(MSG), "msg_mtime": time.strftime("%m/%d %H:%M:%S", time.localtime(mt)) if mt else "",
+            "sender_mtime": time.strftime("%m/%d %H:%M:%S", time.localtime(smt)) if smt else "", "expand_on": not (MSG / autosend.EXPAND_OFF).exists(), "industries": {n: ("専用" if n in have else "標準") for n in names}, "uses": uses,
             "patterns": {n: pat[n] for n in texts}, "pattern_texts": texts, "pattern_off": sorted(n for n in names if n in off and patterns.pattern_for(n)),
             "pattern_status": patterns.pattern_status(), "patterns_missing": patterns.patterns_missing(),  # パターン番号ごとの有無(欠けている番号は、画面の保存先の表示で知らせる)
             "subjects": {n: patterns.subject_for_industry(n) for n in names if patterns.subject_for_industry(n)},  # 業種の型ごとの件名(文面の画面で同時に直せる)
@@ -985,6 +990,23 @@ def digest(p, supp, mx, store=None):
 
 _COPY = {"at": 0.0, "v": None}
 COPY_TTL = 30  # 秒。画面は /api/meta を頻繁に読むが、他のコピーの有無を確かめる(最大3ポート×0.5秒)のは30秒に1回で足りる
+
+
+_POP = {"at": 0.0, "v": None}
+
+
+def population_info():
+    """収集済みの一覧(population.sqlite)がこのPCにあるか。画面は取得元の選択肢を出すかどうかに使う。5分使い回し、失敗しても画面を止めない"""
+    now = time.time()
+    ttl = 300 if (_POP["v"] or {}).get("available") else 20  # 読めなかった・無かった結果は短く(一覧を置いた直後に出るように)
+    if _POP["v"] is None or now - _POP["at"] > ttl:
+        try:
+            import population_source
+            _POP["v"] = population_source.data_info()
+        except Exception as e:
+            _POP["v"] = {"available": False, "companies": 0, "error": f"{type(e).__name__}"}
+        _POP["at"] = now
+    return _POP["v"]
 
 
 def copy_info():
@@ -1944,11 +1966,11 @@ class H(BaseHTTPRequestHandler):
             last_max, max_kind = default_max(first)
             st = send_state(q, ng_store)
             names = outputs()
-            return self.send(200, {"industries": list(osm_source.INDUSTRY_TAGS), "sender": sender or {}, "files": names, "titles": list_titles(names), "messages": msgs,
+            return self.send(200, {"industries": list(osm_source.INDUSTRY_TAGS), "sender": settings_guard.sanitized_copy(sender or {}), "files": names, "titles": list_titles(names), "messages": msgs,
                                    "message_parts": {k: split_message(v) for k, v in msgs.items()}, "message_info": info,
                                    "send_state": st["send_state"], "problems": st["problems"], "counts": st["counts"], "changed": st["changed"],
                                    "send_file": st["file"], "awake": st.get("awake", ""), "stopping": st.get("stopping", False), "first_time": first, "last_max": last_max, "max_kind": max_kind, "limits": limits(),
-                                   "message_summary": {"default": 1, "industries": [n for n, v in info["uses"].items() if v == "業種ごと"]}, "copy": copy_info()})
+                                   "message_summary": {"default": 1, "industries": [n for n, v in info["uses"].items() if v == "業種ごと"]}, "copy": copy_info(), "population": population_info()})
         if u.path == "/api/message/patterns":
             # 業種の型(パターン)ごとの文面テンプレートの状態と中身。文面が読めない(欠けている)番号は patterns_missing に出す
             import patterns
@@ -2170,19 +2192,27 @@ class H(BaseHTTPRequestHandler):
                     args += ["--portal", purl]
             else:
                 kws = [k for k in re.split(r"[\s、,，]+", d.get("keywords", "")) if k]
-                if not d.get("area") or not (d.get("industries") or kws):
+                only_list = (d.get("sources") or []) == ["population"]  # 収集済みの一覧だけを使うときは、業種を選ばなくてよい(全業種)
+                if only_list:
+                    import population_source
+                    info = population_source.data_info()
+                    if not info["available"]:
+                        return self.send(400, {"error": "収集済みの一覧が、このパソコンにありません" + (f"（読めませんでした: {info['error']}）" if info["error"] else "") + "。一覧を入れてから選んでください", "code": "population_missing"})
+                    if kws:
+                        return self.send(400, {"error": "収集済みの一覧は、キーワードでは探せません。場所を入れ、業種を選ぶか、業種を選ばずに全業種で探してください"})
+                if not d.get("area") or not (d.get("industries") or kws or only_list):
                     return self.send(400, {"error": "場所と、業種またはキーワードを入れてください"})
                 if any(c in osm_source.KW_BAD for k in kws for c in k):
                     return self.send(400, {"error": "キーワードに記号（. * + ? ( ) [ ] { } | \\ \" ^ $）は使えません"})
                 args += ["--area", d["area"]]
-                for i in d.get("industries", []):
+                for i in d.get("industries", []) or (["全業種"] if only_list else []):
                     args += ["--industry", i]
                 for k in kws:
                     args += ["--keyword", k]
                 for s in d.get("sources") or ["google"]:
                     if s == "google_places_text":
                         return self.send(400, {"error": GOOGLE_PLACES_TEXT_BLOCK, "code": "google_places_text_blocked"})
-                    if s not in ("osm", "google"):
+                    if s not in ("osm", "google", "population"):
                         return self.send(400, {"error": "取得元が不正です"})
                     args += ["--source", s]
             if d.get("ng", "").strip():

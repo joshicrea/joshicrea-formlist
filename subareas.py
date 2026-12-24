@@ -15,7 +15,20 @@ Googleマップの1検索は、スクロールしても最後まで出ない（�
 import re
 import unicodedata
 
-SUBAREAS = {
+def _load_data():
+    """全国の町名表(subareas_data.py・make_subareas.py が作る)を読む。無い・壊れている・形が違うときは空(町名分割をしないだけで動く)"""
+    try:
+        import subareas_data
+        data = subareas_data.DATA
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: list(v) for k, v in data.items()
+            if isinstance(k, str) and isinstance(v, (list, tuple)) and v and all(isinstance(t, str) and t for t in v)}
+
+
+_HAND_SUBAREAS = {  # 手で作った表。全国の表より優先する(江東区は、駅名・通称の町名を含む40町で、実運用の実績がある)
     "東京都江東区": [
         "門前仲町", "木場", "清澄白河", "豊洲", "有明", "東雲", "辰巳", "潮見", "塩浜", "枝川",
         "越中島", "福住", "東陽町", "南砂町", "砂町", "亀戸", "大島", "西大島", "住吉", "森下",
@@ -23,15 +36,16 @@ SUBAREAS = {
         "青海", "千石", "千田", "東砂", "北砂", "新砂", "常盤", "高橋", "三好", "毛利",
     ],
 }
+SUBAREAS = {**_load_data(), **_HAND_SUBAREAS}  # 町名ごとに分けて検索できる地域。全国の表(市区町村ごと・法人数の多い町名の順)に、手作りの表を重ねる
 
-TOKYO_23 = ["千代田区", "中央区", "港区", "新宿区", "文京区", "台東区", "墨田区", "江東区", "品川区", "目黒区", "大田区", "世田谷区",
+TOKYO_23 =["千代田区", "中央区", "港区", "新宿区", "文京区", "台東区", "墨田区", "江東区", "品川区", "目黒区", "大田区", "世田谷区",
             "渋谷区", "中野区", "杉並区", "豊島区", "北区", "荒川区", "板橋区", "練馬区", "足立区", "葛飾区", "江戸川区"]
 
 _PREF = re.compile(r"^(北海道|東京都|(?:京都|大阪)府|.{2,3}県)")
 _PREF_IN = re.compile(r"(北海道|東京都|京都府|大阪府|[^\s\d〒,、()（）\-]{2,3}県)")  # 住所の中の都道府県(先頭とは限らない。郵便番号のあと)
 _SEP = re.compile(r"[、,，/／・;；]+|(?<=[区市町村])(?:と|及び|および|や)(?=\S)")
 _TOKYO23 = re.compile(r"(?:東京都?)?(?:23|二十三)区(?:内|全域|全部)?")
-_CITY = re.compile(r"([^区]+?市(?!市)(?:[^\d市区町村]{1,5}区)?|.+?[区町村郡])")  # 四日市市・町田市・大阪市北区を、市(と区)までで切る
+_CITY = re.compile(r"((?:余市|玉村|上市|下市|大町)町|上郡町|[^区]+?市(?!市)(?:(?:中村|[^\d市区町村]{1,5})区)?|.+?[区町村郡])")  # 四日市市・町田市・大阪市北区を、市(と区)までで切る。先頭の町名と中村区は、名前の中に市・町・村・郡があり途中で切れるので先に当てる
 _ENDS_UNIT = re.compile(r"[区市町村郡]$")
 
 
@@ -93,12 +107,13 @@ def _parse(area):
                 rest = raw[len(pref):]
             elif unit and pref:
                 note = f"「{raw}」には都道府県が付いていないため、都道府県を付けずに探します。同じ名前の市町村が他の都道府県にもあるときは、都道府県から入れてください"
-        for key in SUBAREAS:
-            if raw != key and len(raw) >= 3 and key.endswith(raw):
-                raw = key
-                own_pref = own_pref or _PREF.match(key).group(1)
-                pref = pref or own_pref
-                rest = raw[len(own_pref):]
+        ends = [key for key in SUBAREAS if raw != key and len(raw) >= 3 and key.endswith(raw)]
+        if len(ends) == 1:  # 末尾が一致する表が1つだけのときに展開する(「中央区」「北区」のように県をまたいで同名が複数あるときは、別の県の区へ黙って展開しない)
+            key = ends[0]
+            raw = key
+            own_pref = own_pref or _PREF.match(key).group(1)
+            pref = pref or own_pref
+            rest = raw[len(own_pref):]
         unit = _city(rest)
         if not unit:
             note = f"「{raw}」は市区町村まで入っていないため、Googleが選んだ周辺の店だけが出ます。都道府県全体・全国を探したことにはなりません。市区町村まで入れてください"

@@ -116,6 +116,7 @@ table.op textarea{min-height:76px;font-size:15px;padding:8px 10px}tr.fullrow td{
 <header class="top"><div class="wrap hd"><div><h1><span class="mark" aria-hidden="true"></span>AIまるなげ営業</h1><p>地域と業種から、問い合わせフォームのある会社を探して、営業の文面を送ります。</p></div></div>
 <nav class="wrap" aria-label="画面の切り替え"><button data-t="a" class="on"><span class="n">1</span>探す</button><button data-t="b"><span class="n">2</span>結果を見る</button><button data-t="c"><span class="n">3</span>送る</button><button data-t="d">送信の記録</button></nav></header>
 <div id="upd" role="status" aria-live="polite" hidden style="background:#fff7e0;border-bottom:1px solid #e6c36a;padding:10px 16px;text-align:center"></div>
+<div id="topStatus" role="status" aria-live="polite" style="background:#f4f6f8;border-bottom:1px solid #d5dbe1;padding:4px 16px;text-align:center;font-size:12px;color:#445">版を確かめています</div>
 <div id="lic" role="alert" hidden style="background:#fde8e8;border-bottom:1px solid #d9534f;padding:10px 16px;text-align:center"></div>
 <div id="keybar" class="wrap" style="padding:8px 16px;font-size:15px"><span id="keyState"></span> <button type="button" id="keyOpen" class="btn sub sm">設定する</button><span id="keyMsg" class="hint" role="status" style="margin-left:8px"></span><div id="keyEdit" hidden style="margin-top:8px"><label for="keyIn">許可キー（担当者から届いた鍵。画面には表示されません）</label> <input id="keyIn" type="password" autocomplete="new-password" spellcheck="false" style="width:min(420px,100%)"> <button type="button" id="keySave" class="btn sm">保存して確かめる</button> <button type="button" id="keyCancel" class="btn sub sm">やめる</button><p class="hint" id="keyNote" role="status"></p></div></div>
 <div id="jobbar" role="status" aria-live="polite"><div class="wrap"><b id="jobname"></b><span id="jobline"></span><button type="button" id="stop2" class="btn sub sm" hidden style="margin-left:auto;white-space:nowrap">ここで止める</button></div><div class="bar"></div></div>
@@ -137,7 +138,7 @@ table.op textarea{min-height:76px;font-size:15px;padding:8px 10px}tr.fullrow td{
   <div class="grid-chips" id="inds"></div>
   <label for="kw">3. キーワード（無くても探せます）</label><input id="kw" type="text" placeholder="例 サロン、フラワー、ケアハウス">
   <details class="dt"><summary>キーワードの使い方</summary><div>地図に載っている店名・施設名に含まれる語で探します。事業内容では探せません。スペースか「、」で区切ると、いくつでも入れられます。業種を選ばず、キーワードだけでも探せます。業種とキーワードを両方入れると、両方で探します。キーワードは最大3つずつ同時に探します（同時に探しすぎるとGoogleマップに止められやすいため）。</div></details>
-  <div class="row"><div><label for="limit">4. 出力する会社の数（送れる会社の目標）</label><input id="limit" type="number" placeholder="10" min="1"><p class="hint">問い合わせフォームかメールアドレスが見つかった会社を、この数そろえるまで、探す・調べるを続けます。空欄なら、右の「検索する数の上限」に合わせます（両方空欄なら10）。</p><p class="hint" id="est"></p></div><div><label for="fetchLimit">5. 検索する数の上限（候補を集めて調べる総量）</label><input id="fetchLimit" type="number" min="1" placeholder="10"><p class="hint">候補を集めて調べる総量の上限です（安全弁）。出力する会社の数がそろわなくても、この数まで調べたら止めます。出力する数より小さいときは、出力する数に合わせて始めます。空欄なら出力する数に合わせます。</p></div></div>
+  <div class="row"><div><label for="limit">4. 出力する会社の数（送れる会社の目標）</label><input id="limit" type="number" placeholder="10" min="1"><p class="hint">問い合わせフォームかメールアドレスが見つかった会社を、この数そろえるまで、探す・調べるを続けます。空欄なら10社です。調べる候補の数は、この数に合わせて内側で決めます。</p><p class="hint" id="est"></p></div></div>
   <label class="check"><input type="checkbox" id="large" checked><span>大手・チェーンの会社も含める<span class="hint d">ふつうは入れたままにします。一人サロンや小さな会社だけにしたいときに外します。自動車販売店・保険代理店・ホテルなど、チェーンの多い業種は、外すと全部が除かれることがあります。</span></span></label>
   <fieldset id="resumeChoice" style="border:0;padding:0;margin:0 0 8px"><legend>同じ場所・業種をもう一度探すとき</legend>
    <label class="check"><input type="radio" name="resumeMode" id="modeResume" checked><span>前回の続きから探す<span class="hint d">前回リストに出した会社と、対象外になった会社は、もう一度調べません。ふつうはこちらです。</span></span></label>
@@ -148,7 +149,7 @@ table.op textarea{min-height:76px;font-size:15px;padding:8px 10px}tr.fullrow td{
    <label class="check"><input type="checkbox" id="resumeChecks" checked><span>途中で止まっても確認済みの行を再利用する</span></label>
    <label class="check"><input type="checkbox" id="officialResearch" checked><span>SNSやポータルサイトしか見つからない会社は、公式ホームページを探し直して、連絡先を確かめ直す</span></label>
    <label>探す先（いくつでも）</label>
-   <div id="srcs"><label class="check"><input type="checkbox" value="google" checked><span>Googleマップ<span class="hint d">件数を絞り、ゆっくり集めます。ホームページの欄がある店が多い</span></span></label><label class="check"><input type="checkbox" value="osm"><span>地図データ（OpenStreetMap）<span class="hint d">ホームページの載っている店は少ない</span></span></label><label class="check" title="Google Places はつながっていないため使えません"><input type="checkbox" value="google_places_text" disabled><span>Google Places（つながっていないため使えません）</span></label></div>
+   <div id="srcs"><label class="check"><input type="checkbox" value="google" checked><span>Googleマップ<span class="hint d">件数を絞り、ゆっくり集めます。ホームページの欄がある店が多い</span></span></label><label class="check"><input type="checkbox" value="osm"><span>地図データ（OpenStreetMap）<span class="hint d">ホームページの載っている店は少ない</span></span></label><label class="check" id="popSrc" style="display:none"><input type="checkbox" value="population"><span>収集済みの一覧<span class="hint d" id="popHint">事前に集めた会社の一覧から探します。業種を選ばなくても探せます。メールが分かっている会社が多い</span></span></label><label class="check" title="Google Places はつながっていないため使えません"><input type="checkbox" value="google_places_text" disabled><span>Google Places（つながっていないため使えません）</span></label></div>
    <p class="hint">Googleマップは規約上、自動での取得を認めていません。1回の検索で20件までに絞り、1件ごとに間隔を空けます。ブロックされたら止まります。</p>
    <label for="portal">ポータルサイトのURLから集める（上の場所と業種の代わり）</label><input id="portal" type="text" placeholder="https://...（Indeed・業界ポータルなどの、絞り込み後の一覧ページ）">
    <div id="portalBox"></div>
@@ -260,6 +261,7 @@ let NETFAIL=false;
 const J=(u,o={})=>fetch(u,{...o,headers:{...(o.headers||{}),'X-Token':TOKEN}}).then(async r=>{NETFAIL=false;const d=await r.json().catch(()=>({error:'ツールから読み取れない応答が返りました（'+r.status+'）。ツールを起動し直して、もう一度押します'}));if(r.status==403){if(d.code=='token'){location.reload();return {error:d.error}}return {error:d.error||'この操作は受け付けられませんでした'}}return d}).catch(e=>{NETFAIL=true;return {error:'ツールにつながりません（通信に失敗しました）。ツールが止まっているか、起動しているところです。少し待つと、自動で戻ることがあります。画面を読み込み直しても同じなら、この表示を担当者に送ってください',net:true}});
 const post=(u,d)=>J(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)});
 let META={},JOB={lines:[],running:false,name:'',code:null,files:[]},RESROWS=[];
+function syncPopSrc(){const p=(META&&META.population)||{},el=document.getElementById('popSrc');if(!el)return;el.style.display=p.available?'':'none';if(!p.available){const c=el.querySelector('input');if(c)c.checked=false}else{const h=document.getElementById('popHint');if(h)h.textContent='事前に集めた会社の一覧'+(p.companies?'('+p.companies+'社)':'')+'から探します。業種を選ばなくても探せます。メールが分かっている会社が多い'}}
 const SF=['会社名','氏名','フリガナ','メール','電話','郵便番号','住所','件名','資料URL'],FIELDS=[...SF,'署名'];
 const SF_OPT={'郵便番号':'なくてよい'},SF_HINT={'氏名':'姓と名の間に空白を入れると、姓と名が別々の欄のフォームにも正しく入ります。','資料URL':'文面に資料のリンクがあるときだけ要ります。','件名':'相手の会社名は自動で入ります。'};
 function goto(t){document.querySelector('nav button[data-t="'+t+'"]').click()}
@@ -302,8 +304,8 @@ function tabOf(v,r){if(MAILST.available&&r&&r._mail&&r._choice=='mail')return 'm
 const RTABS=[['all','すべて'],['form','フォームあり'],['check','手で確かめる'],['mail','メールだけ'],['ng','送れない']];
 function resCounts(rows){const c={all:rows.length,form:0,check:0,mail:0,ng:0};rows.forEach(r=>{c[tabOf(verdict(r),r)]++});return c}
 function summ(rows){const c={ok:0,warn:0,ng:0,auto:0,cand:0,missing:0,official:0};rows.forEach(r=>{const k=verdict(r).k;if(k in c)c[k]++;const cc=r['contact_confidence']||'';if(cc=='自動確認:フォーム'||cc=='自動確認:メール')c.auto++;if(r['contact_candidate']=='True'||r['contact_candidate']===true||['自動確認:フォーム','自動確認:メール','候補:要目視'].includes(cc))c.cand++;if(cc=='未発見')c.missing++;if(cc=='公式HP再探索待ち')c.official++});return c}
-function est(){const n=Math.max(1,parseInt($('#limit').value)||parseInt($('#fetchLimit').value)||10);const a=Math.max(1,Math.round((n*3+30)/60)),b=Math.max(1,Math.round((n*15+60)/60));$('#est').textContent=`送れる会社が${n}社そろうまで調べます。目安は約${a}〜${b}分です（実測の一例: ホテル・旅館10社で約40秒。そろうまでの候補の数や通信で変わります）`}
-$('#limit').oninput=est;$('#fetchLimit').oninput=est;
+function est(){const n=Math.max(1,parseInt($('#limit').value)||10);const a=Math.max(1,Math.round((n*3+30)/60)),b=Math.max(1,Math.round((n*15+60)/60));$('#est').textContent=`送れる会社が${n}社そろうまで調べます。目安は約${a}〜${b}分です（実測の一例: ホテル・旅館10社で約40秒。そろうまでの候補の数や通信で変わります）`}
+$('#limit').oninput=est;
 const NX='<b>次に</b>',NW='<b>いま</b>';
 function banners(){const j=JOB,mine=j.name=='探す';
  const run=(t)=>`${NW}「${esc(t)}」を実行しています。このままお待ちください。`;
@@ -618,7 +620,7 @@ async function importSettings(file){S.err='';let b;try{b=JSON.parse(await file.t
  $('#importKey').value='';await refreshMeta(true);renderSenderForm();renderMsgOptions();showMsg();S.flash='設定ファイルを読み込みました（送信元と文面'+n+'本）。送る前に、内容をご確認ください。';renderSend()}
 setInterval(async()=>{const a=document.activeElement;if(document.hidden||(a&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)))return;const before=(META.message_info||{}).msg_mtime;await refreshMeta(true);const mi=META.message_info||{};if(mi.msg_mtime!==before&&S.editMsg){renderMsgOptions();showMsg()}else showWhere()},8000);
 $('#importFile').onchange=e=>{const f=e.target.files[0];e.target.value='';if(f)importSettings(f)};
-function showWhere(){const mi=META.message_info||{};const e=$('#mwhere');if(e)e.textContent=mi.msg_dir?('文面の保存先: '+mi.msg_dir+'（更新 '+(mi.msg_mtime||'まだありません')+'）'+missingPat(mi)):'';showCopy()}
+function showWhere(){const mi=META.message_info||{};const e=$('#mwhere');if(e)e.textContent=mi.msg_dir?('文面の保存先: '+mi.msg_dir+'（更新 '+(mi.msg_mtime||'まだありません')+'）'+missingPat(mi)):'';renderTopStatus();showCopy()}
 function missingPat(mi){const ms=mi.patterns_missing||[];if(!ms.length)return '';const st=mi.pattern_status||{};return '／ 文面が欠けているパターンがあります: '+ms.map(n=>'パターン'+n+'（'+((st[n]||{}).name||'')+'）').join('、')}
 function showCopy(){const c=META.copy;const e=$('#mcopy');if(!e)return;if(!c){e.textContent='';return}e.textContent='';const p=document.createElement('p');p.className='hint';p.textContent='動いているフォルダ: '+(c.here||'')+'／設定の保存先: '+(c.settings_dir||'');e.appendChild(p);(c.warnings||[]).forEach(w=>{const d=document.createElement('p');d.className='warn';d.textContent=w;e.appendChild(d)})}
 function syncExpand(){const e=$('#expandOn');if(e)e.checked=((META.message_info||{}).expand_on)!==false}
@@ -742,7 +744,7 @@ async function hist(){const [rows0,aft]=await Promise.all([J('/api/log'),J('/api
 const DMEAN='フォームで送る(自動挿入): フォームを開き、入れられる欄に文面を自動で入れます。内容を確かめて、自分で送信ボタンを押します。<br>送れたか確かめる: 送信ボタンは押しています。相手から自動返信のメールが届いていれば送れています。届かなくても、送れていないとは限りません。送り直す前に、会社のフォームを開いて確かめます。分からなければ、送り直さずに返事を待ちます。';
 $('#reload').onclick=hist;
 // ---- 探す(画面の動きは変えない) ----
-const collectSearch=()=>({area:$('#area').value,limit:$('#limit').value,fetch_limit:$('#fetchLimit').value,include_large:$('#large').checked,restart_search:$('#modeRestart').checked,resume_search:$('#modeResume').checked,resume_checks:!$('#resumeChecks')||$('#resumeChecks').checked,official_research:!$('#officialResearch')||$('#officialResearch').checked,portal:$('#portal').value,portals:[...document.querySelectorAll('.portalChk:checked')].map(x=>x.value),ng:$('#ng').value,keywords:$('#kw').value,sources:[...document.querySelectorAll('#srcs input:checked')].map(x=>x.value),industries:[...document.querySelectorAll('#inds input:checked')].map(x=>x.value)});
+const collectSearch=()=>({area:$('#area').value,limit:$('#limit').value,include_large:$('#large').checked,restart_search:$('#modeRestart').checked,resume_search:$('#modeResume').checked,resume_checks:!$('#resumeChecks')||$('#resumeChecks').checked,official_research:!$('#officialResearch')||$('#officialResearch').checked,portal:$('#portal').value,portals:[...document.querySelectorAll('.portalChk:checked')].map(x=>x.value),ng:$('#ng').value,keywords:$('#kw').value,sources:[...document.querySelectorAll('#srcs input:checked')].map(x=>x.value),industries:[...document.querySelectorAll('#inds input:checked')].map(x=>x.value)});
 const openPeer=p=>{const w=window.open(p.url,'_blank');const bar=$('#peerbar');bar.hidden=false;bar.textContent='いま探している検索はそのまま続きます。この条件は、別の枠（検索'+p.slot+'）の新しいタブで始めます。';if(!w){bar.append(' タブが開かないときは、ここを押してください: ');const a=document.createElement('a');a.href=p.url;a.target='_blank';a.rel='noopener';a.textContent='検索'+p.slot+'の画面を開く';bar.append(a)}};
 let HISTN=0;
 const refreshHist=async()=>{const r=await post('/api/history_status',collectSearch());const el=$('#resumeStatus');if(!el)return;if(r.error){el.textContent='';HISTN=0;return}HISTN=r.state=='match'?(r.checked||0):0;el.textContent=r.text||''};
@@ -788,7 +790,7 @@ function status(){const j=JOB,mine=j.name=='探す',last=(j.lines.filter(l=>l.tr
  $('#jobbar').classList.toggle('on',!!j.running);const canStop=(!!j.running&&(mine||j.name=='手動入力'))||!!os;$('#stop').hidden=!canStop;$('#stop2').hidden=!canStop;
  if(j.running){$('#jobname').textContent=JN[j.name]||'処理をしています';const c=cnt();$('#jobline').textContent=mine?last:(j.name=='本番送信'&&c.has&&c.total?`${c.done}／${c.total}社`:'')}}
 async function refreshMeta(quiet){const sf=$('#sfile'),m=await J('/api/meta'+(sf&&sf.value?'?file='+encodeURIComponent(sf.value):''));if(!m||m.error){if(!quiet){S.err=esc((m&&m.error)||'ツールから読み込めませんでした');renderSend()}return}
- const prev=META.send_state;META=m;if(!$('#sender').children.length)renderSenderForm();
+ const prev=META.send_state;META=m;syncPopSrc();if(!$('#sender').children.length)renderSenderForm();
  const st=META.send_state;if(st!=prev&&(st=='s4'||st=='s5'))S.T=null;if(st!='s7')S.leave7=false;renderSend()}
 async function poll(){clearInterval(timer);const t=async()=>{const j=await J('/api/job');if(j.error)return;JOB=j;const mine=j.name=='探す',sj=['確認','本番送信'].includes(j.name);paint('#log',mine);paint('#log2',!mine);status();manPaint(j);
  if(j.running)wasRun=true;
@@ -806,7 +808,11 @@ $('#restart').onclick=async()=>{if(!confirm('ツールを再起動します。�
  document.body.innerHTML='<p style="padding:40px">戻るまで時間がかかっています。この画面は閉じずに、そのまま待ってください。戻ったら自動で開き直します。</p>';
  for(let i=0;i<400;i++){await new Promise(x=>setTimeout(x,3000));try{const w=await (await fetch("/api/whoami")).json();if(w.tool==="formlist"){location.reload();return}}catch(e){}}
  document.body.innerHTML='<p style="padding:40px">20分待っても戻りませんでした。この表示を、そのままコピーして担当者に送ってください。（再起動の待ち時間切れ）</p>'};
-async function showVer(){try{const w=await (await fetch('/api/whoami')).json();$('#ver').textContent='版 '+(w.build||'').slice(0,8)+(w.version?' / '+w.version.slice(0,6):'')+(w.dev?' / 開発用':'');if(w.dev&&!document.getElementById('devBar')){const b=document.createElement('div');b.id='devBar';b.textContent='開発用の画面です(お客様に渡す版ではありません。お客様版は 127.0.0.1:8780)';b.style.cssText='background:#b3261e;color:#fff;padding:6px 12px;text-align:center;font-weight:700';document.body.prepend(b);document.title='【開発用】'+document.title}}catch(e){}}
+let PAGE_BUILD='';  // この画面を読み込んだときのサーバーの版。変わったら古い画面(watchBuild が読み込み直す)
+function renderTopStatus(){const e=$('#topStatus');if(!e)return;const mi=(typeof META!=='undefined'&&META&&META.message_info)||null;const ld=!!mi;const m=mi||{};e.textContent=(e.dataset.stale?'新しい版に切り替わりました。入力・探す・送る処理が終わると、この画面は自動で読み込み直されます。　':'')+($('#ver').textContent||'版 確認中')+'・文面の最終更新 '+(ld?(m.msg_mtime||'まだありません'):'確認中')+'・送信元の最終更新 '+(ld?(m.sender_mtime||'まだありません'):'確認中')}
+async function watchBuild(){try{const w=await (await fetch('/api/whoami')).json();if(!w.build)return;if(!PAGE_BUILD){PAGE_BUILD=w.build;renderTopStatus();return}if(w.build===PAGE_BUILD)return;const a=document.activeElement,typing=a&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);let busy=false;if(!typing&&!document.hidden){try{const r=await fetch('/api/job',{headers:{'X-Token':TOKEN}});if(r.ok){const j=await r.json();busy=!!(j&&(j.running||j.other))}}catch(e){}}if(typing||busy||document.hidden){const e=$('#topStatus');e.dataset.stale='1';e.style.background='#fff7e0';renderTopStatus();return}location.reload()}catch(e){}}
+setInterval(watchBuild,60000);
+async function showVer(){try{const w=await (await fetch('/api/whoami')).json();$('#ver').textContent='版 '+(w.build||'').slice(0,8)+(w.version?' / '+w.version.slice(0,6):'')+(w.dev?' / 開発用':'');if(!PAGE_BUILD)PAGE_BUILD=w.build||'';renderTopStatus();if(w.dev&&!document.getElementById('devBar')){const b=document.createElement('div');b.id='devBar';b.textContent='開発用の画面です(お客様に渡す版ではありません。お客様版は 127.0.0.1:8780)';b.style.cssText='background:#b3261e;color:#fff;padding:6px 12px;text-align:center;font-weight:700';document.body.prepend(b);document.title='【開発用】'+document.title}}catch(e){}}
 showVer();setTimeout(histLater,1500);
 (async()=>{// 別枠の画面として開かれたとき(別のタブで始めるボタン・自動の振り分け): 元の画面から渡された検索条件を1回だけ受け取って始める
  const h=new URLSearchParams(location.search).get('handoff');if(!h)return;history.replaceState(null,'',location.pathname+'?peer=1');
@@ -898,7 +904,7 @@ $('#bugSend').onclick=async()=>{const n=$('#bugNote');n.textContent='送って�
  n.textContent=r.message;if(r.receipt)$('#bugReceipt').value=r.receipt;$('#bugSummary').value='';$('#bugDetail').value=''};
 $('#bugDel').onclick=async()=>{const n=$('#bugDelNote');n.textContent='削除しています。';const r=await post('/api/bug_report/delete',{receipt:$('#bugReceipt').value});n.textContent=r.error||r.message;if(r.ok)$('#bugReceipt').value=''};
 async function checkLicense(){try{licShow(await J('/api/license'))}catch(e){}}
-async function init(){META=await J('/api/meta');if(META.error){$('#now_c').textContent=META.error;return}
+async function init(){META=await J('/api/meta');if(META.error){$('#now_c').textContent=META.error;return}syncPopSrc();
  $('#inds').innerHTML=(META.industries||[]).map(i=>`<label class="chip"><input type="checkbox" value="${esc(i)}"><span>${esc(i)}</span></label>`).join('');
  $('#inds').onchange=()=>{const n=document.querySelectorAll('#inds input:checked').length;$('#indcnt').textContent=n?`${n}つ選んでいます`:'';refreshPlan()};
  renderSenderForm();TITLES=META.titles||TITLES;opts($('#files'),META.files||[]);opts($('#sfile'),META.files||[]);renderMsgOptions();est();banners()}

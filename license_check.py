@@ -22,7 +22,7 @@ import proposal_links
 import state
 
 SERVICE_ID = "formlist"
-PRODUCT_VERSION = "1.0.19"  # 製品全体の版(ドット区切りの数字)。台帳の min_version と比べる。手元は 1.0.0 のまま。公開のたびに publish_formlist.py が、公開物だけ上げる(公開中の版の末尾に+1。ビルドの印は build として別に送る)
+PRODUCT_VERSION = "1.0.20"  # 製品全体の版(ドット区切りの数字)。台帳の min_version と比べる。手元は 1.0.0 のまま。公開のたびに publish_formlist.py が、公開物だけ上げる(公開中の版の末尾に+1。ビルドの印は build として別に送る)
 PUBKEY_NAME = "license_sign_pub.pem"  # 配布版に同梱する公開鍵(台帳サーバーの lic_private/sign_pub.pem と同じもの)。無い間は署名を検証しない
 CLOCK_SKEW_SECONDS = 86400  # パソコンの時計とサーバー時刻のずれの許容(これを超えて進んだ・戻った時計は、署名つきの成功で直るまで止める)
 RETRY_WAITS = (2, 4, 8)  # 初回1回のあとの再試行(最大3回)の待機秒。ゆらぎをつける
@@ -182,6 +182,13 @@ def _retry_after(r):
         return 0
 
 
+_NO_KEY_LEAD = {  # 置き場の許可キーが使えない理由の頭の一文(鍵の値は入れない)。ファイルが無いときは従来の文言
+    "empty": "置き場の許可キーが空です。",
+    "malformed": "置き場の許可キーの形が合わないため使えません(壊れている可能性があります)。",
+    "unreadable": "置き場の許可キーを読めません。",
+}
+
+
 def check(version="", now=None, post=None, retries=0, sleep=time.sleep):
     """台帳サーバーへ照合し、結果を手元に残して返す(status() の形)。version は、ビルドの印(build)。台帳へ送る version は製品の版(PRODUCT_VERSION)。
     retries>0 のとき、通信失敗・5xx・429 のあとに最大 retries 回(待機は RETRY_WAITS にゆらぎ、Retry-After があればそれに従う)やり直す。画面の入口(gate)は待たせないので retries=0。
@@ -192,7 +199,8 @@ def check(version="", now=None, post=None, retries=0, sleep=time.sleep):
     if not key:
         # 鍵が無いときは台帳を呼ばない。呼んでも台帳は unknown_key を返すだけで、台帳のアクセス記録に拒否が毎回1件残り、運用側の失敗検知(夜間検査)が毎晩鳴る(2026-11-05 実測・Q671)。
         # 端末側で拒否(reason=no_key)として記録し、画面には次の一歩を具体的に出す。鍵が入ったあとは、画面の保存の直後の再照合(/api/license/recheck)が台帳を呼ぶ
-        _record(_denial_update({"reason": "no_key", "message": "許可キーがまだ入っていません。画面の上の「許可キー」の行から入れてください", "expires_on": None, "at": now}, None), now)
+        lead = _NO_KEY_LEAD.get(proposal_links.key_state(), "許可キーがまだ入っていません。")  # 拒否は同じ(no_key)。案内だけ、空・形が合わない・読めないを分ける
+        _record(_denial_update({"reason": "no_key", "message": lead + "画面の上の「許可キー」の行から入れてください", "expires_on": None, "at": now}, None), now)
         return status(now)
     kh = _key_hash()
     headers = {"Content-Type": "application/json", "X-Install-Id": install_id(), "X-License-Key": key}

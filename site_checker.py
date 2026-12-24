@@ -367,9 +367,29 @@ def _root(netloc):
     return ".".join(parts[-n:])
 
 
+def _cf_decode(hexstr):
+    """Cloudflare のメール保護の値を戻す(先頭1バイトが鍵の XOR)。壊れていれば空文字"""
+    try:
+        b = bytes.fromhex(hexstr)
+    except ValueError:
+        return ""
+    if len(b) < 2:
+        return ""
+    s = "".join(chr(x ^ b[0]) for x in b[1:])
+    return s if EMAIL.fullmatch(s) else ""
+
+
+def _cf_mails(soup):
+    """data-cfemail 属性と /cdn-cgi/l/email-protection#… のリンクから、隠されたメールを取り出す(2026-12-04)"""
+    vals = [t.get("data-cfemail", "") for t in soup.find_all(attrs={"data-cfemail": True})]
+    vals += [a["href"].split("#", 1)[1] for a in soup.find_all("a", href=True) if "/cdn-cgi/l/email-protection#" in a["href"]]
+    return [m for m in (_cf_decode(v.strip()) for v in vals) if m]
+
+
 def _mail(soup, text):
     cands = [a["href"][7:].split("?")[0].strip() for a in soup.find_all("a", href=True) if a["href"].lower().startswith("mailto:")]
     cands = [m for m in cands if EMAIL.fullmatch(m)]  # mailto:address のようなひな形の値を採らない
+    cands += _cf_mails(soup)
     cands += EMAIL.findall(text)
     return next((m for m in cands if not BAD_MAIL.search(m)), "")
 
