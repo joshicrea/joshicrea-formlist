@@ -6,6 +6,7 @@ reader such as DuckDB and should be enabled only after dependency approval.
 """
 import csv
 import json
+import re
 from pathlib import Path
 
 
@@ -75,7 +76,8 @@ def _taxonomy_values(props):
 
 def is_beauty_place(props):
     text = " ".join(_taxonomy_values(props)).lower()
-    return any(term in text for term in BEAUTY_TERMS)
+    # spa は単語だけ(event_space・parking_space・spanish_restaurant を拾わない)
+    return any(re.search(r"(?<![a-z])spas?(?![a-z])", text) if term == "spa" else term in text for term in BEAUTY_TERMS)
 
 
 def _coords(feature):
@@ -145,7 +147,7 @@ def normalize_feature(feature, area="東京都江東区", release="", license_te
         locality = str(addresses.get("locality") or "")
 
     area_text = f"{addr} {locality}".lower()
-    in_named_area = "江東" in area_text or "koto" in area_text
+    in_named_area = "江東" in area_text or bool(re.search(r"(?<![a-z])koto(?![a-z])", area_text))
     in_geo_area = _inside_bbox(lon, lat, bbox) and _inside_boundary(lon, lat, boundary_rings or [])
     if not (in_named_area or in_geo_area):
         return None
@@ -200,6 +202,8 @@ def _iter_records(path):
 
 
 def fetch_file(path, area="東京都江東区", release="", license_text="", boundary_geojson=None, log=None):
+    if "江東" not in area:  # 抽出の条件は江東区に固定。他の区を指定すると江東区の会社にその区の名前が付く
+        raise ValueError("Overture のファイルから取れるのは東京都江東区だけです")
     rings = _load_boundary(boundary_geojson)
     rows, seen, total = [], set(), 0
     for feature in _iter_records(path):

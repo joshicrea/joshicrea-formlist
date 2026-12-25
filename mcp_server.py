@@ -328,7 +328,7 @@ def _start_search_on_free_server(body):
             continue
         if code != 200:
             return port, {**d, "started": False}
-        if d.get("started"):
+        if d.get("started") or d.get("kind") in ("same_condition", "google_blocked"):  # どのサーバーでも同じ断りなので、次の口に投げない
             return port, d
     return None, None
 

@@ -45,6 +45,26 @@ def _clean_partial(rows):
     return []
 
 
+def _row_id(r):
+    """途中の行が「同じ会社の行」かを見分ける鍵。行の番号(_budget_line_id)は実行ごとに変わるので使わない"""
+    parts = [str(r.get(k) or "") for k in ("name", "url", "osm_ref", "address", "area")]
+    return json.dumps(parts if any(parts) else r, ensure_ascii=False, sort_keys=True, default=str)
+
+
+def _merge_rows(cur, mine, run_id, settled):
+    """途中の行を実行ごとに持つ。この実行が前に書いた行は今回の行に置き換え、ほかの実行(同時に走っている別の画面・強制終了した画面)の行は残す。
+    どれかの実行が出力に出した会社(settled)は戻さない。戻り: (行, {行の鍵: 実行の印}, 出力に出した行の鍵)"""
+    done = set(cur.get("settled") or []) | set(settled)
+    owner = cur.get("row_runs") if isinstance(cur.get("row_runs"), dict) else {}
+    mine = [r for r in _clean_partial(mine) if _row_id(r) not in done]
+    mine_ids = {_row_id(r) for r in mine}
+    kept = [r for r in _clean_partial(cur.get("partial_rows"))
+            if _row_id(r) not in mine_ids and _row_id(r) not in done and owner.get(_row_id(r)) != run_id]
+    runs = {_row_id(r): owner[_row_id(r)] for r in kept if _row_id(r) in owner}
+    runs.update({i: run_id for i in mine_ids})
+    return kept + mine, runs, sorted(done)
+
+
 def load(out_dir, key):
     """この組の履歴。無い・壊れている・形が違うときは None(最初から探す)"""
     e = (_read_all(out_dir).get("groups") or {}).get(key)
@@ -94,6 +114,9 @@ def save(out_dir, key, entry):
     out_dir.mkdir(parents=True, exist_ok=True)
     path = _path(out_dir)
     entry = dict(entry)
+    run_id = entry.pop("run_id", None)  # この実行の印。あるときは、途中の行を実行ごとに持つ(_merge_rows)
+    settled = entry.pop("settled_now", [])
+    mine = entry.get("partial_rows")
     midrun = bool(entry.get("midrun"))  # 回の途中の保存か(make_entry の midrun)。「最後に書かれたのが途中保存か」としてファイルに残す
     with filelock.locked(path):
         data = _read_all(out_dir)
@@ -143,6 +166,9 @@ def save(out_dir, key, entry):
                 starts = [v for v in (cur.get("started"), entry.get("started")) if _valid_started(v)]
                 if starts:
                     entry["started"] = max(starts)
+        if run_id:
+            old = cur if isinstance(cur, dict) else {}
+            entry["partial_rows"], entry["row_runs"], entry["settled"] = _merge_rows(old, mine, run_id, settled)
         groups[key] = entry
         filelock.atomic_write(path, _dump(data, groups))
         return True
@@ -199,7 +225,7 @@ def resume_plan(entry, n_all, limit):
             "restore": _clean_partial(entry.get("partial_rows"))}  # 強制終了で出力に出なかった、送れる会社の行(呼び出し側が今回の出力に取り戻す)
 
 
-def make_entry(prev, jobs_done, n_all, newly_checked, sendable_total, goal_reached, partial_rows=None, midrun=False, gen=None, started=None):
+def make_entry(prev, jobs_done, n_all, newly_checked, sendable_total, goal_reached, partial_rows=None, midrun=False, gen=None, started=None, run_id=None, settled_rows=()):
     """保存する履歴。newly_checked は {会社の鍵: "sendable"|"excluded"}。prev があれば調べ済みを引き継ぐ。
     partial_rows は、まだ出力に出ていない送れる会社の行(回の途中の保存だけが渡す。正常に終わった回の保存は渡さず、空にする)。
     gen は実行開始時の世代番号(generation)。midrun=True は回の途中の保存: sendable_total・goal_reached は開始時の値を持つだけなので、save は既に書かれた値を動かさない"""
@@ -211,6 +237,9 @@ def make_entry(prev, jobs_done, n_all, newly_checked, sendable_total, goal_reach
          "updated": dt.datetime.now().isoformat(timespec="seconds")}
     if midrun:
         e["midrun"] = True
+    if run_id:
+        e["run_id"] = str(run_id)
+        e["settled_now"] = [_row_id(r) for r in settled_rows]  # この実行が出力に出した行(途中の行へ戻さない)
     if _valid_started(started):
         e["started"] = started  # この実行の開始時刻(time.time_ns())。検索の数が違う保存どうしで、あとに始まった実行の計画を残すために使う
     if _valid_gen(gen):

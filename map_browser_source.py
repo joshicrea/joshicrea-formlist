@@ -46,16 +46,20 @@ DETAIL_JS = r"""() => {
   const g = s => [...document.querySelectorAll(s)];
   const web = g("a[data-item-id='authority']")[0];
   const lab = id => { const e = g("[data-item-id^='" + id + "']")[0]; return e ? (e.getAttribute('aria-label') || e.innerText || '').replace(/^[^:：]*[:：]\s*/, '').trim() : ''; };
-  return {names: g('h1').map(e => e.innerText).map(x => x.replace(/^\s*(スポンサー|広告)\s*/, '').trim()).filter(x => x && x !== '結果'),
+  const cat = g("button[jsaction*='category']")[0];
+  return {category: cat ? (cat.innerText || '').trim() : '',
+          names: g('h1').map(e => e.innerText).filter(x => x && x.trim()),
+          alt_names: g("[role='main'][aria-label]").map(e => e.getAttribute('aria-label'))
+                       .concat([document.title.replace(/\s*-\s*Google\s*(マップ|Maps)\s*$/, '')]),
           name: '',
           url: web ? web.href : '', href: location.href, tel: lab('phone'), address: lab('address')};
 }"""
 
 
-def _row(name, term, area, url, source, ref, tel="", address=""):
+def _row(name, term, area, url, source, ref, tel="", address="", category=""):
     fetched_at = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S") if (tel or address) else ""
     return {"name": name, "industry": term, "area": area, "url": url, "source": source, "osm_ref": ref,
-            "tel": tel, "address": address,
+            "tel": tel, "address": address, "map_category": category,
             "comparison_phone": tel, "comparison_address": address,
             "comparison_source": source if (tel or address) else "",
             "comparison_source_url": ref if (tel or address) else "",
@@ -164,17 +168,28 @@ def _count_cards_with_scroll(pg, cards, limit):
 PRIVATE_USE = re.compile("[\ue000-\uf8ff]")
 
 
+AD_WORDS = ("スポンサー", "広告", "Sponsored", "Ad")
+NOT_NAMES = ("結果", "Results", "Google マップ", "Google Maps")  # 名前の欄に出る、店名ではない見出し
+
+
+def clean_name_text(text):
+    """名前の候補1つから、アイコン用の私用領域文字と広告表記を落とす。店名でない見出しは空にする"""
+    lines = (l.strip() for l in PRIVATE_USE.sub("", text or "").splitlines())
+    name = " ".join(l for l in lines if l and l not in AD_WORDS)
+    name = re.sub(r"^(スポンサー|広告)\s+", "", name).strip()  # 「広告社」のような社名は削らないよう、空白で区切られた表記だけ外す
+    if name in NOT_NAMES or name.endswith("の検索結果") or name.startswith("Results for "):
+        return ""
+    return name
+
+
 def pick_name(names, label):
     """見出し(h1)の候補から会社名を選ぶ。クリックしたカードの名前(label)と一致するものを優先し、
-    なければアイコン用の私用領域文字(U+E000-F8FF)を除いて最初に文字が残るもの。選べなければ空(呼び出し側で「読めず」扱い)"""
-    for n in names:
-        if label.strip() and n.strip() == label.strip():
-            return n.strip()
-    for n in names:
-        cleaned = PRIVATE_USE.sub("", n).strip()
-        if cleaned:
-            return cleaned
-    return ""
+    なければ掃除して使える名前が残る最初のもの。選べなければ空(呼び出し側で別の取得元を使う)"""
+    cleaned = [c for c in map(clean_name_text, names) if usable_name(c)]
+    want = clean_name_text(label)
+    if want in cleaned:
+        return want
+    return cleaned[0] if cleaned else ""
 
 
 PLACE_ID = re.compile(r"0x[0-9a-f]+:0x[0-9a-f]+", re.I)
@@ -242,10 +257,9 @@ def _classify_failed_page(pg):
 
 
 def _clean_name(info, label):
-    """詳細欄の見出しから会社名を選び、広告枠の「スポンサー」の行を外す"""
-    if info.get("names"):  # 見出しの候補が取れていれば、そこから選ぶ(無ければ従来の name をそのまま使う)
-        info["name"] = pick_name(info["names"], label)
-    info["name"] = " ".join(l.strip() for l in (info.get("name") or "").splitlines() if l.strip() and l.strip() not in ("スポンサー", "広告", "Sponsored", "Ad"))
+    """会社名を決める。詳細欄の見出し→一覧カードの名前→施設ページの欄の名前・ページの題名、の順で、最初に使える名前が残るもの"""
+    heads = info.get("names") or [info.get("name") or ""]
+    info["name"] = pick_name(heads, label) or pick_name([label], label) or pick_name(info.get("alt_names") or [], label)
     return info
 
 
@@ -260,7 +274,7 @@ def _read_place_page(pg, term, area_name, q, log):
         return None
     if not usable_name(info.get("name", "")):
         return None
-    row = _row(info["name"], term, area_name, info.get("url", ""), "Googleマップ", info.get("href", ""), info.get("tel", ""), info.get("address", ""))
+    row = _row(info["name"], term, area_name, info.get("url", ""), "Googleマップ", info.get("href", ""), info.get("tel", ""), info.get("address", ""), info.get("category", ""))
     pid = place_id_of(info.get("href", ""))
     if pid:
         row["place_id"] = pid
@@ -402,7 +416,7 @@ def _fetch_google_once(area_name, term, log, limit=20, stats=None):
                     dup += 1
                     continue
                 seen.add(key)
-                rows.append(_row(info["name"], term, area_name, info["url"], "Googleマップ", info["href"], info.get("tel", ""), info.get("address", "")))
+                rows.append(_row(info["name"], term, area_name, info["url"], "Googleマップ", info["href"], info.get("tel", ""), info.get("address", ""), info.get("category", "")))
                 if pid:
                     rows[-1]["place_id"] = pid  # 下流の重複判定(store_identity_key)が施設の識別子を優先して使う
                 time.sleep(PAUSE)

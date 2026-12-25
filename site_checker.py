@@ -20,7 +20,7 @@ import re
 import time
 import unicodedata
 import urllib.robotparser
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin, urlparse, unquote
 
 import requests
 from bs4 import BeautifulSoup
@@ -71,7 +71,7 @@ def is_not_company_site(url_or_host):
     u = str(url_or_host or "")
     host = urlparse(u if "//" in u else "//" + u).netloc.split(":")[0]
     return bool(host and SOCIAL.search(host))
-BAD_MAIL = re.compile(r"privacy|recruit|saiyo|saiyou|jinji|kyujin|career|\bjobs?@|\bhr@|\bentry@|kojin|personal|\bdpo@|\bir@|example|sentry|wixpress|@.*\.(png|jpg|gif|webp)$", re.I)
+BAD_MAIL = re.compile(r"privacy|recruit|saiyo|saiyou|jinji|kyujin|career|\bjobs?@|\bhr@|\bentry@|kojin|personal|\bdpo@|\bir@|example|@(?:mysite|yourdomain|yoursite|sample|domain|xxxx?)\.(?:com|co\.jp|jp|net)$|sentry|wixpress|@.*\.(png|jpg|gif|webp)$", re.I)
 REFUSE = re.compile(
     r"(営業(?:目的|電話|メール|活動|行為|の?ご?連絡|の?お?問い?合わせ|のお?電話)|セールス|勧誘|売り?込み|提案目的|宣伝目的|広告目的|sales(?:inquir|call|email|solicit))[^。\n]{0,30}\n?[^。\n]{0,30}"
     r"(お断り|ご遠慮|遠慮願|お控えください|禁止|おやめ|不要です|受け?付け?(し)?て(い|お)りません|受け?付け?(いた)?しません|"
@@ -103,6 +103,7 @@ def refuse_in(text):
 
 
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+CONTACT_HINT = re.compile(r"contact|inquir|enquir|otoiawase|toiawase|form|mail|info|soudan|問い?合わ?せ|問合|ご相談|ご連絡|連絡先", re.I)
 SKIP_LINK = re.compile(r"予約|reserv|booking|member|login|password|resetp|regist|会員登録|ログイン|mente|maintenance|落とし物|忘れ物|lost|_tel|faq|よくある", re.I)
 SKIP_LINK_HARD = re.compile(r"member|login|password|resetp|regist|会員登録|ログイン|mente|maintenance|落とし物|忘れ物|lost|_tel|faq|よくある", re.I)
 SKIP_LINK_SOFT = re.compile(r"予約|reserv|booking", re.I)  # 「ご予約・お問い合わせ」のように問い合わせの語も並ぶリンクは捨てない
@@ -414,7 +415,7 @@ def find_line_url(html):
     return m.group(0).rstrip(".,;") if m else ""
 
 
-CHECK_RULES = "r7"  # フォーム判定・照合・URL欄の規則を変えたら必ず上げる。古い規則で出た判定を保存結果から再利用しない(行の指紋に含める)
+CHECK_RULES = "r9"  # フォーム判定・照合・URL欄の規則を変えたら必ず上げる。古い規則で出た判定を保存結果から再利用しない(行の指紋に含める)
 
 
 RECRUIT_TITLE = re.compile(r"求人|採用|募集|リクルート|recruit|career", re.I)  # 迷う題名は要目視へ(安全側)
@@ -543,6 +544,8 @@ def check(url, max_pages=MAX_CONTACT_PAGES, row=None, budget=None, line_id=None)
             head = " ".join(t.get_text(" ", strip=True) for t in cs.find_all(["title", "h1", "h2"])[:4])
             if OTHER_PURPOSE.search(cf + " " + head):
                 res.update(verdict="要目視", form_url=cf, note="出店・広告・採用など別の用途のフォームの可能性")
+            elif not CONTACT_HINT.search(unquote(cf) + " " + head):
+                res.update(verdict="要目視", form_url=cf, note="要確認: 別の店・別の用途のページのフォームの可能性(URLと見出しに問い合わせの言葉が無い)")
             else:
                 kind, why = form_kind_result(cs, cf, head)
                 res.update(verdict="フォームあり", form_url=cf, form_kind=kind, form_kind_why=why)
@@ -597,6 +600,8 @@ def check(url, max_pages=MAX_CONTACT_PAGES, row=None, budget=None, line_id=None)
         # 問い合わせページのつもりで開いたURLがトップページ(リンク切れ・トップへの転送)。欄にトップページを入れると取得できたように見えるので空にする
         res["form_url"] = ""
         res["note"] = (res["note"] + " / " if res["note"] else "") + "問い合わせページのURLを取得できていない(トップページに戻された)"
+    import fit_filter  # 遅延: fit_filter が site_checker を import するため
+    res["page_facts"] = fit_filter.page_facts("\n".join(texts))
     for t in texts:
         m = refuse_in(t)
         if m:

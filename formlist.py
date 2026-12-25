@@ -26,6 +26,7 @@ import openpyxl
 from openpyxl.styles import Font, PatternFill
 
 import google_places_text_source
+import fit_filter
 import hp_finder
 import search_history
 import hp_verify
@@ -55,6 +56,8 @@ MAIL_TYPE = {'メーカー': 'A6', '商業施設': 'A1', '百貨店': 'A1', 'ホ
              'アパレル': 'A6', 'ライフスタイル雑貨': 'A6', '食品・生産者直売': 'A7', '教育機関': 'A10', '福祉施設': 'A10',
              '自治体・地域団体': 'A11', '企業の社内イベント': 'A9', 'その他': 'A12'}
 AUDIT_COLS = ['比較電話', '比較住所', '比較値取得元', '比較値取得元URL', '比較値取得時刻']
+JUDGE_COLS = ['判定した業種', '業種判定の根拠']  # 地図の区分か公式ページの言葉で判定。「業種」の欄は検索に使った指定のまま(文面の選択に使う)
+EXTRA_COLS += JUDGE_COLS
 EXTRA_COLS += ['source_detail', 'duplicate_removed', 'source_group',
                'contact_confidence', 'sales_permission', 'resume_state',
                'official_research_state', 'official_candidate_url', 'registered_url'] + AUDIT_COLS
@@ -674,6 +677,10 @@ def run_checks(rows, workers=4, resume_checks=False, retry_limit=2, official_res
                                                                 budget=budget, line_id=line_id, ng_store=ng_store)
                 res = apply_result_state(r, res, checkpoint_status)
             judge_hp(r, res)
+            fit = fit_filter.judge_row({**r, **res}, RUN_STATS.get("fit_want"), r.get("area", ""))
+            r.update(fit)
+            if "note" in fit:
+                res["note"] = fit["note"]  # 戻り値は res が r を上書きするので、要確認の印は res にも入れる
         except HttpBudgetExceeded as e:
             budget_stopped.set()  # 例外を投げ直す前に印を立てる(次の行を始めるワーカーより先)
             try:
@@ -714,6 +721,7 @@ def to_row(i, r):
     ledger = [i, r["name"], r["industry"], r["area"], size_text(r), "", r["url"], contact, "", "", "", "", "", "", "", "", "", "", "",
               MAIL_TYPE.get(r["industry"], ""), "", status]
     extra = [r["verdict"], "あり" if r["refuse"] else "", r["refuse_text"], r["email"] or r.get("mail_extra", ""), r["note"], r["source"], r["osm_ref"], r["checked_at"], r.get("overview", ""), "", r.get("ev_text", ""), r.get("line_url", "")]
+    extra += [r.get("judged_industry", "未判定"), r.get("judged_basis", "")]
     extra += [r.get("source_detail", ""), r.get("duplicate_removed", ""), r.get("source_key", ""),
               r.get("contact_confidence", ""), r.get("sales_permission", ""), r.get("resume_state", ""),
               r.get("official_research_state", ""), r.get("official_candidate_url", ""), r.get("registered_url", ""),
@@ -788,7 +796,10 @@ def summarize_contact_states(checked):
     log(f"営業不可候補(拒否文/用途不一致): {not_allowed}件")
 
 
-def write_outputs(checked, no_url, label):
+EXCLUDED_COLS = ["企業名", "業種", "エリア", "HP URL", "問い合わせ先", "外した理由", "判定した業種", "業種判定の根拠", "地図の元データ"]
+
+
+def write_outputs(checked, no_url, label, excluded=()):
     reject_google_places_text_rows(list(checked) + list(no_url))
     OUT_DIR.mkdir(exist_ok=True)
     stamp = dt.datetime.now().strftime("%Y%m%d_%H%M")
@@ -832,6 +843,18 @@ def write_outputs(checked, no_url, label):
     for line in NOT_CHECKED:
         ws3.append([line])
     ws3.column_dimensions["A"].width = 120
+    if excluded:  # 黙って消さない: 外した会社と理由を、表と別ファイル(一覧の名前の形にしない)に残す
+        ex_rows = [safe_output_row([r["name"], r["industry"], r["area"], r.get("url", ""),
+                                    "（営業お断りの表示があるため載せません）" if r.get("refuse") else r.get("form_url") or r.get("email", ""),
+                                    r["exclude_reason"] + ("／営業お断りの表示あり(送らない)" if r.get("refuse") else ""), r.get("judged_industry", ""), r.get("judged_basis", ""), r.get("osm_ref", "")]) for r in excluded]
+        ws4 = wb.create_sheet("除外した会社と理由")
+        ws4.append(EXCLUDED_COLS)
+        for row in ex_rows:
+            ws4.append(row)
+        with open(base.with_name("除外_" + base.name + ".csv"), "w", encoding="utf-8-sig", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(EXCLUDED_COLS)
+            w.writerows(ex_rows)
     wb.save(base.with_suffix(".xlsx"))
     with open(base.with_suffix(".csv"), "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
@@ -904,6 +927,8 @@ def build_funnel(fetched, no_url_first, with_url, large_excluded, cut, examined,
         {"label": "ホームページが分かった", "n": with_url, "note": "同じホームページの店は1社にまとめたあとの数"},
         {"label": "ホームページが分からない", "n": no_url_first, "note": "名前での検索でも、電話・住所が合うホームページを見つけられなかった店"},
     ]
+    for kind, n in RUN_STATS.get("fit_excluded", {}).items():
+        f.append({"label": f"除外: {kind}", "n": n, "note": "美容室・ネイルサロンの指定で外した分。会社名と理由は「除外した会社と理由」の表"})
     if large_excluded:
         f.append({"label": "大手・チェーンとして外した", "n": large_excluded, "note": "「大手・チェーンも含める」を入れると、リストに残ります"})
     if cut:
@@ -1019,6 +1044,7 @@ def summarize_sendable(csv_path, fetched, checked, no_url):
     verified = [r for r in csv_rows if not autosend._hp_verify_skip_reason(r)]
     form_ok = [r for r in verified if r.get(EXTRA_COLS[0]) == next(iter(ORDER))]
     dropped = sum(1 for r in no_url if r.get("discard"))
+    c["not_checked"] = max(0, c["not_checked"] - sum(RUN_STATS.get("fit_excluded", {}).values()))  # 調べたうえで外した会社は「調べなかった」に数えない
     c.update(verified=len(verified), form_ok=len(form_ok), dropped=dropped, outside=outside)
     mail_skips = autosend.mail_target_skip_reasons(csv_path)
     mail_only = sum(1 for r in csv_rows if r.get(EXTRA_COLS[0]) == "メールのみ")
@@ -1178,7 +1204,6 @@ def prefetch_google(area, units, limit, workers, block_check=None, stop_check=No
     from threading import Event
     stop = Event()
     lock = Lock()
-    streak = [0]
     subs = subareas.split(area)
     keys = []
     for ui, (ind, kw) in enumerate(units):
@@ -1193,6 +1218,9 @@ def prefetch_google(area, units, limit, workers, block_check=None, stop_check=No
     run_set = set(jobs)
     keys = [k for k in keys if (k[1], k[2]) in run_set]
     state = state if state is not None else {}
+    streak = state.setdefault("streak", [0])  # 続けて失敗した本数(回をまたいで数える)
+    if state.get("transient_stop"):
+        stop.set()
     prog = state.setdefault("prog", {"done": 0})  # 終わった検索の数(回をまたいで数える)
     term_hit = state.setdefault("term_hit", {})  # 検索語ごとの、1件でも引っかかった回数
     term_zero = state.setdefault("term_zero", {})  # 検索語ごとの、続けて0件だった回数
@@ -1255,6 +1283,7 @@ def prefetch_google(area, units, limit, workers, block_check=None, stop_check=No
                 streak[0] += 1
                 if streak[0] >= TRANSIENT_IN_A_ROW and not stop.is_set():
                     stop.set()
+                    state["transient_stop"] = True
                     log(f"  地図の結果が出ない失敗が{streak[0]}回続きました。Googleの制限の可能性があるため、残りの検索は始めません")
             finish(job, 0, f"（失敗: {type(e).__name__}）")
             return job, e  # この1検索だけの失敗。続いていなければ、ほかの町名・検索語は続ける
@@ -1347,6 +1376,8 @@ def loop_stop_reason(sendable, limit, use_google, google_blocked, stop_asked, po
         return "地図の側で一時的に止められました"
     if state_g.get("budget_stop"):
         return "候補の上限に達しました（目標には届いていません）"
+    if state_g.get("transient_stop"):
+        return f"地図の結果が出ない失敗が{TRANSIENT_IN_A_ROW}回続いたため止めました（目標には届いていません）"
     if state_g.get("auto_stop"):
         return "0件の検索が続いたため、自動で止めました（目標には届いていません）"
     if pos >= n_all:
@@ -1368,7 +1399,7 @@ def is_sendable_row(c, ng_store=None):
     """送れる会社 = 問い合わせフォームかメールアドレスが見つかった会社(営業お断り・別会社のHPの疑い・NG・取得失敗は除く)。
     目標数(出力する会社の数)の数え方はこれ。自動送信の対象の判定(autosend.target_skip_reasons)より緩く、HPの照合や送信前の関門は見ない"""
     return bool((c.get("form_url") or c.get("email")) and not c.get("refuse") and not c.get("discard")
-                and c.get("verdict") != "取得失敗" and not is_output_ng(c, ng_store))
+                and c.get("verdict") != "取得失敗" and not c.get("exclude_reason") and not is_output_ng(c, ng_store))
 
 
 def _prepare_targets(rows, a, ng_store, budget, quiet=False):
@@ -1509,7 +1540,8 @@ def _main(budget=None):
         print(why)
         return 7
     blocked = set()  # Googleに止められた取得元。ポータル指定の回でも、最後の内訳を書くために先に用意する
-    clear_stop()  # 前の回に置かれたまま残った止める指示で、この回を止めない
+    if not _os.environ.get("FORMLIST_STOP_PRECLEARED"):  # 画面から起動した回は、起動前に app.py が消している(ここで消すと起動直後の「やめて」が消える)
+        clear_stop()  # 前の回に置かれたまま残った止める指示で、この回を止めない
     write_run_summary("running", area=a.area)  # 前の回の印を、この回の結果と取り違えさせない
     ng_store = open_ng_state_store(a.ng_state_db)
     if count_note:
@@ -1518,6 +1550,7 @@ def _main(budget=None):
     hist_key, hist_prev, hist_state = "", None, {}  # 探索履歴(Googleマップで探す回だけ使う。hist_state は集める段階の進み具合)
     hist_carry = 0  # 前回の送れる会社のうち、今回の目標から引いた数
     hist_started = time.time_ns()  # この実行の開始時刻。検索の数が違う保存どうしで、あとに始まった実行の計画を履歴に残すために渡す
+    hist_run_id = f"{hist_started}-{_os.getpid()}"  # 途中の行を実行ごとに持つための印
     hist_gen = None  # この実行が始まったときの履歴の世代番号。「最初からやり直す」より前に始まった古い画面の保存を、履歴が断るために渡す
     hist_restored_ids = set()  # 前回の途中保存から取り戻した行の印(表示だけで使う。件数の計算は変えない)
     RUN_STATS["fetched_restored"] = 0
@@ -1559,6 +1592,7 @@ def _main(budget=None):
         else:
             area, inds, limit = ask_interactive()
         a.limit, label, rows = limit, area, []
+        RUN_STATS["fit_want"] = fit_filter.target_kinds(inds, a.keyword)  # 業種名をまとめる前の指定で判断する(美容室 は 美容・サロン にまとまるため)
         a.limit, a.fetch_limit, count_note = plan.normalize_counts(limit, orig_fetch_limit)
         if count_note:
             log(f"[件数] {count_note}")
@@ -1583,7 +1617,7 @@ def _main(budget=None):
         use_google = "google" in (a.source or ["google"]) and not until
         n_all = _google_job_count(area, units) if use_google else 0
         # 探索履歴: 同じエリア×業種は前回の続きから集める(最初からは --restart-search)。出力数の数え方は変えない
-        hist_key = search_history.group_key(a.area, inds, a.keyword) if use_google else ""
+        hist_key = search_history.group_key(a.area, inds + fit_filter.history_marks(RUN_STATS.get("fit_want")), a.keyword) if use_google else ""
         hist_prev, hist_plan = None, search_history.resume_plan(None, n_all, a.limit)
         if hist_key:
             try:
@@ -1625,9 +1659,9 @@ def _main(budget=None):
                 cache[r["_budget_line_id"]] = r
             rows += restored
             hist_plan["skip"] = set(hist_plan["skip"]) | {k for r in restored for k in history_keys(r)}
-            RUN_STATS["history_restored"] = len(restored)
+            RUN_STATS["history_restored"] = sum(1 for r in restored if not r.get("exclude_reason"))
             hist_restored_ids = {r["_budget_line_id"] for r in restored}
-            log(f"[続き] 前回、出力が書かれる前に止まったため、終えた検索で見つかっていた送れる会社 {len(restored)}社を、今回の出力に取り戻しました")
+            log(f"[続き] 前回、出力が書かれる前に止まったため、終えた検索で見つかっていた送れる会社 {sum(1 for r in restored if not r.get('exclude_reason'))}社を、今回の出力に取り戻しました")
             sendable, _left0 = check_step(rows, a, ng_store, budget, cache)  # 取り戻した分を、目標の数に入れる
 
         def collect(pre, rnd):
@@ -1702,7 +1736,7 @@ def _main(budget=None):
                                 g["industry"] = kw or ind  # 業種の欄は元の業種名のまま(文面・メール型の選択に使う)
                     except Exception as e:  # ValueError・RuntimeError・playwright の例外・未インストール等。他の取得元の結果は残す
                         log(f"  [{src}] 止まりました: {e}")
-                        if src == "google":
+                        if src == "google" and isinstance(e, map_browser_source.GoogleBlocked):  # 1本の一時的な失敗では止めない(続けて失敗したら prefetch_google が止める)
                             blocked.add(src)  # ブロックされた可能性。この回はもう Google を叩かない
                             log("  Googleマップは、この回ではもう使いません")
                         if src == "population":
@@ -1759,19 +1793,20 @@ def _main(budget=None):
                 # 保存が済んだ回だけ、終えた検索の数が進む(同じ書き込みの中なので、進めたのに行が無い状態にならない)。次の再開は、行を出力に取り戻して続きから始める
                 try:
                     part = history_excluded_keys(cache.values(), ng_store)  # 取得の失敗は対象外ではない(途中で落ちた回の失敗を、次回以降も外し続けない)
-                    send_rows = [c for c in cache.values() if is_sendable_row(c, ng_store)]
+                    send_rows = [c for c in cache.values() if is_sendable_row(c, ng_store) or c.get("exclude_reason")]  # 外した会社も行と理由ごと残す(再開した回の除外の表に出すため)
                     jobs_mid = pos if _left == 0 else round_start  # 調べ残しがあれば、その回の検索をもう一度やる(最後の保存と同じ決まり)
                     try:
                         json.dumps(send_rows, ensure_ascii=False)
                     except (TypeError, ValueError) as e:  # 保存できない行があるときは、終えた検索の数を進めない(従来の動き。取り逃がさない側に倒す)
                         log(f"（送れる会社の行を途中保存できませんでした。終えた検索の数は進めません: {e!r}）")
                         send_rows = None
+                        part = history_excluded_keys([c for c in cache.values() if not c.get("exclude_reason")], ng_store)  # 理由を残せない回は、外した会社を調べ済みにしない
                     if part or send_rows:
                         p0 = hist_prev or {}
                         if search_history.save(OUT_DIR, hist_key, search_history.make_entry(
                             hist_prev, jobs_mid if send_rows is not None else p0.get("jobs_done", 0), n_all, part,
                             p0.get("sendable_prev", 0), bool(p0.get("goal_reached")),
-                            partial_rows=send_rows if send_rows is not None else p0.get("partial_rows"), midrun=True, gen=hist_gen, started=hist_started)) is False:  # 保存できない回は、前回までの行を持ち越す。途中保存は目標・前回の数を動かさない
+                            partial_rows=send_rows if send_rows is not None else p0.get("partial_rows"), midrun=True, gen=hist_gen, started=hist_started, run_id=hist_run_id)) is False:  # 保存できない回は、前回までの行を持ち越す。途中保存は目標・前回の数を動かさない
                             log("[続き] 途中の保存は、別の画面が「最初からやり直す」を選んだあとのため書きませんでした")
                 except Exception as e:
                     log(f"（探索履歴の途中保存ができませんでした: {e!r}）")
@@ -1844,7 +1879,8 @@ def _main(budget=None):
     if over:
         log(f"送れる会社が目標の{a.limit}社に届いたため、そのあとに調べた{over}社は出力に入れません")
     ids = {c["_budget_line_id"] for c in checked}
-    cut = len(targets) - len(checked)
+    excluded = [c for c in cache.values() if c.get("exclude_reason")]  # 調べた全社から作る。ここに出ない会社を、探索履歴で飛ばさない
+    cut = len(targets) - len(checked) - sum(1 for t in targets if t["_budget_line_id"] not in ids and (cache.get(t["_budget_line_id"]) or {}).get("exclude_reason"))
     targets = [t for t in targets if t["_budget_line_id"] in ids]
     if cut:
         log(f"調べなかった・出力に入れなかった候補: {cut}社（目標に届いたか、検索する数の上限に達したため）")
@@ -1868,12 +1904,24 @@ def _main(budget=None):
     refused = [r for r in checked if r["refuse"]]
     added = sum(add_auto_ng(r["url"], "refused_form: " + r["refuse_text"][:30], r["name"], ng_store) for r in refused)
     checked = [r for r in checked if not r["refuse"]]  # お断りの会社は一覧に出さず、NGリストへ入れる
+    listed = {r.get("_budget_line_id") for r in refused}
+    for r in cache.values():  # 目標の数を超えて調べた分(除外の表に出る会社を含む)のお断りも、NGリストへ入れる
+        if r.get("refuse") and not r.get("discard") and r.get("_budget_line_id") not in listed:
+            add_auto_ng(r["url"], "refused_form: " + r.get("refuse_text", "")[:30], r["name"], ng_store)
     if refused:
         log(f"営業お断りの表示があった会社 {len(refused)}件を一覧から外しました（NGリストに新しく入れたのは {added}件）")
+    if excluded:
+        checked = [r for r in checked if not r.get("exclude_reason")]
+        counts = {}
+        for r in excluded:
+            kind = r["exclude_reason"].split(":")[0]
+            counts[kind] = counts.get(kind, 0) + 1
+        RUN_STATS["fit_excluded"] = counts
+        log(f"指定の業種・区の店ではないため外した会社: {len(excluded)}社（" + "、".join(f"{k} {n}社" for k, n in counts.items()) + "）。会社名と理由は「除外した会社と理由」の表に残します")
     summarize_source_funnel(rows, deduped_before_limit, checked, no_url)
     summarize_contact_states(checked)
     summarize(fetched, checked, no_url, refused=len(refused))
-    x, c = write_outputs(checked, no_url, label)
+    x, c = write_outputs(checked, no_url, label, **({"excluded": excluded} if excluded else {}))
     log(f"\n保存しました:\n  {x}\n  {c}")
     stage_counts = {}
     try:
@@ -1901,7 +1949,8 @@ def _main(budget=None):
             except (TypeError, ValueError):
                 leftover = list((hist_prev or {}).get("partial_rows") or [])  # 保存できないときは、前回までの行だけ持ち越す
             if search_history.save(OUT_DIR, hist_key, search_history.make_entry(
-                hist_prev, jobs_done, hist_state["n_all"], newly, hist_carry + reached, reached >= a.limit, partial_rows=leftover, gen=hist_gen, started=hist_started)) is False:
+                hist_prev, jobs_done, hist_state["n_all"], newly, hist_carry + reached, reached >= a.limit, partial_rows=leftover, gen=hist_gen, started=hist_started, run_id=hist_run_id,
+                settled_rows=[c for c in cache.values() if c not in leftover and c.get("verdict") != "取得失敗"])) is False:
                 log("[続き] 探索履歴は、別の画面が「最初からやり直す」を選んだあとのため書きませんでした")
         except Exception as e:  # 履歴が書けなくても、探した結果は壊さない
             log(f"（探索履歴を保存できませんでした。次回は最初から集めます: {e!r}）")
@@ -1913,6 +1962,7 @@ def _main(budget=None):
                       history_note=RUN_STATS.get("history_note", ""),
                       history_resumed=bool(RUN_STATS.get("resumed_from_history")), history_skipped=RUN_STATS.get("history_skipped", 0),
                       history_prev_checked=len((hist_prev or {}).get("checked") or {}), history_carry=hist_carry,
+                      excluded_by_reason=RUN_STATS.get("fit_excluded", {}),
                       history_restored=RUN_STATS.get("history_restored", 0),
                       fetched_restored=fetched_restored, fetched_new=fetched_new,
                       contact_found=reached, auto_sendable=auto_ok, stop_reason=RUN_STATS.get("stop_reason", ""),

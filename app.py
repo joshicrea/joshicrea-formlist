@@ -351,7 +351,8 @@ def history_status(d):
     kws = [k for k in re.split(r"[\s、,，]+", str(d.get("keywords") or "")) if k]
     if not area or not (inds or kws):
         return {"state": "empty", "text": ""}
-    key = search_history.group_key(area, inds, kws)
+    import fit_filter
+    key = search_history.group_key(area, inds + fit_filter.history_marks(fit_filter.target_kinds(d.get("industries"), kws)), kws)
     e = search_history.load(OUT, key)
     if e:
         n, done, total = len(e.get("checked") or {}), int(e.get("jobs_done") or 0), int(e.get("n_all") or 0)
@@ -371,7 +372,9 @@ def cond_key(d):
     inds = list(dict.fromkeys(industries.canonical(i) for i in (d.get("industries") or []) if not industries.retired_reason(i)))
     kws = [k for k in re.split(r"[\s、,，]+", str(d.get("keywords") or "")) if k]
     area = str(d.get("area") or "").strip()
-    return search_history.group_key(area, inds, kws) if area and (inds or kws) else ""
+    import fit_filter
+    marks = fit_filter.history_marks(fit_filter.target_kinds(d.get("industries"), kws))
+    return search_history.group_key(area, inds + marks, kws) if area and (inds or kws) else ""
 
 
 def busy_reply(d):
@@ -518,6 +521,8 @@ def run_job(name, args, stdin_text=None, on_ok=None, extra_env=None):
                 pass
         if name == "手動入力":
             _rm(manual_stop_flag())
+        if name == "探す":
+            _rm(OUT / f"探す_止める_{PORT}.flag")  # 前回の印は子の起動前に消す。起動後に置かれた「やめて」は残る
 
     def work():
         code = None
@@ -530,6 +535,8 @@ def run_job(name, args, stdin_text=None, on_ok=None, extra_env=None):
                 release, slot["awake"] = keep_awake_start()
             if name == "手動入力":
                 env["FORMLIST_MANUAL_STOP_FLAG"] = str(manual_stop_flag())
+            if name == "探す":
+                env["FORMLIST_STOP_PRECLEARED"] = "1"
             p = subprocess.Popen([PY, "-X", "utf8", *args], cwd=HERE, env=env, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                                  errors="replace", creationflags=NO_WINDOW)
@@ -1002,9 +1009,11 @@ def population_info():
     if _POP["v"] is None or now - _POP["at"] > ttl:
         try:
             import population_source
-            _POP["v"] = population_source.data_info()
-        except Exception as e:
-            _POP["v"] = {"available": False, "companies": 0, "error": f"{type(e).__name__}"}
+            info = population_source.data_info()
+            # 例外の原文・型名は画面の応答に出さない(data_info の error も原文を持つ)
+            _POP["v"] = dict(info, error="一覧を読めませんでした") if info.get("error") else info
+        except Exception:
+            _POP["v"] = {"available": False, "companies": 0, "error": "一覧を読めませんでした"}
         _POP["at"] = now
     return _POP["v"]
 
@@ -2031,6 +2040,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, p.read_bytes(), "image/png")
         if u.path == "/api/results":
             p = safe_out(q.get("file", ""))
+            if q.get("file") and not p:  # 無いリスト名を「0件」にしない
+                return self.send(404, {"error": "リストが見つかりません", "field": LIST_FIELD})
             ng = None if ng_store is not None else ng_list.load()
             rows = [r for r in read_csv(p) if not (r.get("営業お断りの表示") == "あり" or (ng_row_hidden(r, ng_store) if ng is None else ng_list.is_ng_row(r, ng)))] if p else []
             return self.send(200, mail_annotate(rows))

@@ -288,7 +288,7 @@ def addr_nums(address):
     s = s[len(city):]
     m = re.match(r"((?:北|南)?\d+条[東西]\d+丁目)(\d+(?:-\d+)*)", s)
     if not m:
-        m = re.match(r"([^\d ]{2,10})(\d+(?:-\d+)*)", s)
+        m = re.match(r"([^\d ]{1,10})(\d+(?:-\d+)*)", s)  # 町名が1字(栄・港)の住所もある
     if not m:
         return None
     nums = tuple(m.group(2).split("-"))
@@ -310,9 +310,10 @@ def addr_evidence(address, text):
     for m in re.finditer(re.escape(town) + r"(\d+(?:-\d+)*)(?!\d)", t):
         i = m.start()
         prev = t[i - 1] if i else ""
-        if prev and prev in "市区町村郡":
-            if city and not t[:i].endswith(city):
-                continue  # 別の市区町村の同名の町
+        head = t[:i].rstrip()  # 「堺区 本町」のように市区と町の間が空いていても、直前の市区町村を見る
+        if head and head[-1] in "市区町村郡":
+            if city and (not head.endswith(city) or ("市" not in city and head[:-len(city)].rstrip().endswith("市"))):
+                continue  # 別の市区町村の同名の町(東京の中央区に対する大阪市中央区・札幌市中央区も)
         elif prev and not (prev.isspace() or prev in ",、。・:：;；()（）[]【】「」『』<>/|\"'" or prev == "-" or prev.isascii() and not prev.isalnum()):
             continue  # 「日本橋本町」の「本町」のように、別の町名の一部
         page = tuple(m.group(1).split("-"))
