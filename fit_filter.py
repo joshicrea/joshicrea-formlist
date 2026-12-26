@@ -31,7 +31,12 @@ OTHER_SITE_MIN_CHARS = 300  # 暫定(要確認): 読めた本文がこれより�
 # ホームページ作成サービス。/hp/<店>/ の下が店のページで、その外の問い合わせはサービス側の共通ページ
 BUILDER_SITE = re.compile(r"(^|\.)hp-ez\.com$", re.I)
 # 予約システムの1店ページ。site_checker の表(全業種の判定に使う)は変えず、この絞り込みの回だけ足す
-BOOKING_HOSTS = re.compile(r"(^|\.)(edisone\.jp|repitte\.jp|select-type\.com|beauty-park\.jp|kanzashi\.com|salonpos-net\.com)$", re.I)
+BOOKING_HOSTS = re.compile(r"(^|\.)(edisone\.jp|repitte\.jp|select-type\.com|beauty-park\.jp|kanzashi\.com|salonpos-net\.com|stekina\.com|reservia\.jp)$", re.I)
+# 「○○店」と書かれていても店舗の名前ではない言葉
+NOT_BRANCH = re.compile(r"(?:専門|代理|本|当|各|全|支|同|他|直営|系列|姉妹|理容|理髪|美容|商|飲食|喫茶|百貨|書|酒|"
+                        r"認定|取扱|導入|加盟|有名|正規|人気|老舗|優良|提携|対象|実施|登録|該当|入|来|開|閉|出|路面|個人|量販|小売|販売|旗艦)店$")
+# サイト直下にある全体の問い合わせ窓口の形
+SITE_WINDOW = re.compile(r"^/(?:contact|inquiry|contact-us|toiawase|otoiawase)(?:[-_]?(?:form|us))?(?:\.\w{2,5}|/(?:index\.\w+)?)?$", re.I)
 
 # 地図の区分(空白を除いた文字)
 CAT_MEDICAL = re.compile(r"クリニック|病院|医院|外科|皮膚科|歯科|鍼|灸|整骨|接骨|治療院")
@@ -57,10 +62,12 @@ B_SALON = re.compile(r"(?:まつ[毛げ]|(?<![ぁ-ん])まつ)\s?(?:エク|パ�
                      r"理容室|理容店|理髪店|バーバーショップ")
 
 # 「百貨店通り」「百貨店内 ○○」「通販もある」は場所や付け足しの言い方で、その業種の店ではない。
-# 「ホテルもみじ」「ホテル裏磐梯」「ビジネスホテル駅前」のような施設名は消さないので、場所の語の後ろに区切りを求める
+# 「通り」「前」「裏」などは後ろに何が続いても場所と読む(「観光通り店」「ホテル前店」の合う店を外さないため)。
+# そのため「ビジネスホテル駅前」「ホテル裏磐梯」のような施設名は残る。迷うものは残す側に倒す
 PLACE_USE = re.compile(r"(?:ホテル|旅館|百貨店|観光|公式通販|通販|靴屋?|不動産|ゴルフ)(?:"
-                       r"(?:通り|の近く|近く|の隣|内|ビル\s?\d*(?:F|階)?)(?=[\s・|/()の]|$)|"
-                       r"(?:通|町|駅前|前|横丁|横|裏|街|あり)(?=[\s・|/()の])|"
+                       r"通り|の近く|の隣|駅?前|横丁|裏|街|"
+                       r"(?:近く|内|ビル\s?\d*(?:F|階)?)(?=[\s・|/()の]|$)|"
+                       r"(?:通|町|横|あり)(?=[\s・|/()の])|"
                        r"も(?=ある|あります|始め|やって))")
 # 指定の業種・言葉が美容の仕事かどうか(美容・サロンと一緒に足されたとき)
 SPEC_BEAUTY = re.compile(r"美容|眉|アイブロウ|マツパ|アイリスト|痩身|フェイシャル|ホワイトニング|ビューティ|着付|リラクゼーション")
@@ -111,6 +118,7 @@ def page_facts(text):
             "addresses": list(dict.fromkeys(ADDRESS.findall(t)))[:20],
             "stores": max((int(m) for m in STORE_COUNT.findall(t)), default=0),
             "store_names": len(set(re.findall(r"[一-龥ァ-ヶ]{2,8}店(?![舗長内員頭])", t))),
+            "branches": [x for x in dict.fromkeys(re.findall(r"[一-龥ァ-ヶー]{2,8}店(?![舗長内員頭])", t)) if not NOT_BRANCH.search(x)][:40],
             "chars": len(t), "beauty": len(BEAUTY_WORDS.findall(t))}
 
 
@@ -233,8 +241,34 @@ def _common_form(row):
     return path, fpath, parent
 
 
+def _own_branch(row, facts):
+    """店名の指す店が、ほかの2店以上と同じページに並んでいるか(登録URLがチェーンのトップページの場合を含む)。
+    問い合わせ先がサイト直下の全体の窓口(/contact/ など)のときだけ外す。店ごとの下の階層・番号つき・店別のサブドメインは残す"""
+    form, url = row.get("form_url") or "", row.get("url") or ""
+    if not form or row.get("email") or _listing(form):
+        return ""
+    fu, uu = urlparse(form), urlparse(url)
+    host = _host(url).removeprefix("www.")
+    store_host = host.count(".") >= 2 and not re.search(r"\.(?:co|or|ne)\.jp$", host) or host.count(".") >= 3
+    if not SITE_WINDOW.match(fu.path) or fu.query or uu.query or store_host:
+        return ""
+    path = re.sub(r"/index\.\w+$", "/", uu.path).rstrip("/")
+    if path and fu.path.startswith(path):
+        return ""
+    name, names = _n(row.get("name")), (facts or {}).get("branches") or []
+    own = [x for x in names if x[:-1] in name]
+    others = [x for x in names if not any(x.endswith(o) or o.endswith(x) for o in own)]
+    others = [x for x in others if not any(x != o and x.endswith(o) for o in others)]  # 同じ店の長い呼び方は数えない
+    if own and len(others) >= 2:
+        return f"公式ページに「{own[0]}」とほかの{len(others)}店が並び、問い合わせ先は店ごとに分かれていない"
+    return ""
+
+
 def _shared_form(row, facts):
     """多店舗の本部の全店共通フォームか。店舗ページ・店舗の外にあるフォーム・多店舗の証拠、の3つがそろうときだけ"""
+    why = _own_branch(row, facts)
+    if why:
+        return why
     shape = _common_form(row)
     if not shape:
         return ""

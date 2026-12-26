@@ -35,7 +35,8 @@ UA = "AiMarunageEigyoTool/1.0 (checks public contact pages only; no submission)"
 TIMEOUT = 15
 INTERVAL = 1.2  # seconds between requests to the same site
 
-CONTACT_WORDS = re.compile(r"お問い?合わ?せ|問合せ|問い合わせ|ご相談|contact|inquiry|enquiry|toiawase|otoiawase|form", re.I)
+CONTACT_WORDS = re.compile(r"お問い?合わ?せ|問合せ|問い合わせ|ご相談|contact|inquiry|enquiry|toiawase|otoiawase|(?<!in)(?<!plat)(?<!per)form(?!ation)", re.I)  # information・platform の中の form は数えない
+BLOG_LIST = re.compile(r"/(?:category|tag|author|archives?)(?:/|$)|[?&](?:cat|tag)=", re.I)  # ブログの分類・一覧のページ
 STRONG_WORDS = re.compile(r"お問い?合わ?せ|問合せ|問い合わせ|contact|inquiry|toiawase", re.I)
 EXTERNAL_FORM = re.compile(
     r"docs\.google\.com/forms|forms\.gle|form\.run|formrun|formzu|form-mailer|"
@@ -415,7 +416,7 @@ def find_line_url(html):
     return m.group(0).rstrip(".,;") if m else ""
 
 
-CHECK_RULES = "r9"  # フォーム判定・照合・URL欄の規則を変えたら必ず上げる。古い規則で出た判定を保存結果から再利用しない(行の指紋に含める)
+CHECK_RULES = "r11"  # フォーム判定・照合・URL欄の規則を変えたら必ず上げる。古い規則で出た判定を保存結果から再利用しない(行の指紋に含める)
 
 
 RECRUIT_TITLE = re.compile(r"求人|採用|募集|リクルート|recruit|career", re.I)  # 迷う題名は要目視へ(安全側)
@@ -535,8 +536,15 @@ def check(url, max_pages=MAX_CONTACT_PAGES, row=None, budget=None, line_id=None)
         cs = BeautifulSoup(chtml, "html.parser")
         res["line_url"] = res["line_url"] or find_line_url(chtml)
         texts.append(cs.get_text("\n", strip=True))
-        contact_reached = True
         st = page_form_state(cs)
+        listing = bool(BLOG_LIST.search(cf)) and not re.search(r"contact|inquir|toiawase|問い?合", unquote(cf), re.I)
+        if listing and st is None:  # 埋め込みの部品(widget)や外部フォームがあれば残す
+            # フォームの無い分類ページは問い合わせ先にしない。そこに書かれたメールと、先の問い合わせリンクは拾う
+            mail_found = _mail(cs, texts[-1]) or mail_found
+            if len(queue) < remaining_pages:
+                queue.extend([u for u in contact_links(cs, cf) if u != cf and u not in queue][:max(0, min(HUB_LINKS_PER_PAGE, remaining_pages - len(queue)))])
+            continue
+        contact_reached = True
         if isinstance(st, dict) and st.get("kind") == "external_form":
             set_external_form_result(res, urljoin(cf, st["url"]))
             break
