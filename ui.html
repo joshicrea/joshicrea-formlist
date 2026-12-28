@@ -256,9 +256,10 @@ table.op textarea{min-height:76px;font-size:15px;padding:8px 10px}tr.fullrow td{
 </div></details></div>
 <script>
 const TOKEN='__TOKEN__';const $=s=>document.querySelector(s);
+let TYPED=false;  // この画面で何か入力した。読み込み直すと消えるので、版の入れ替えと読み込み直しを控える
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let NETFAIL=false;
-const J=(u,o={})=>fetch(u,{...o,headers:{...(o.headers||{}),'X-Token':TOKEN}}).then(async r=>{NETFAIL=false;const d=await r.json().catch(()=>({error:'ツールから読み取れない応答が返りました（'+r.status+'）。ツールを起動し直して、もう一度押します'}));if(r.status==403){if(d.code=='token'){location.reload();return {error:d.error}}return {error:d.error||'この操作は受け付けられませんでした'}}return d}).catch(e=>{NETFAIL=true;return {error:'ツールにつながりません（通信に失敗しました）。ツールが止まっているか、起動しているところです。少し待つと、自動で戻ることがあります。画面を読み込み直しても同じなら、この表示を担当者に送ってください',net:true}});
+const J=(u,o={})=>fetch(u,{...o,headers:{...(o.headers||{}),'X-Token':TOKEN}}).then(async r=>{NETFAIL=false;const d=await r.json().catch(()=>({error:'ツールから読み取れない応答が返りました（'+r.status+'）。ツールを起動し直して、もう一度押します'}));if(r.status==403){if(d.code=='token'){if(TYPED)return {error:'ツールが新しい版で起動し直されました。入力した文を写してから、この画面を読み込み直してください'};location.reload();return {error:d.error}}return {error:d.error||'この操作は受け付けられませんでした'}}return d}).catch(e=>{NETFAIL=true;return {error:'ツールにつながりません（通信に失敗しました）。ツールが止まっているか、起動しているところです。少し待つと、自動で戻ることがあります。画面を読み込み直しても同じなら、この表示を担当者に送ってください',net:true}});
 const post=(u,d)=>J(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)});
 let META={},JOB={lines:[],running:false,name:'',code:null,files:[]},RESROWS=[];
 function syncPopSrc(){const p=(META&&META.population)||{},el=document.getElementById('popSrc');if(!el)return;el.style.display=p.available?'':'none';if(!p.available){const c=el.querySelector('input');if(c)c.checked=false}else{const h=document.getElementById('popHint');if(h)h.textContent='事前に集めた会社の一覧'+(p.companies?'('+p.companies+'社)':'')+'から探します。業種を選ばなくても探せます。メールが分かっている会社が多い'}}
@@ -750,7 +751,8 @@ let HISTN=0;
 const refreshHist=async()=>{const r=await post('/api/history_status',collectSearch());const el=$('#resumeStatus');if(!el)return;if(r.error){el.textContent='';HISTN=0;return}HISTN=r.state=='match'?(r.checked||0):0;el.textContent=r.text||''};
 let histTimer=null;const histLater=()=>{clearTimeout(histTimer);histTimer=setTimeout(refreshHist,500)};
 document.addEventListener('input',e=>{if(e.target.closest&&e.target.closest('#area,#kw,#inds,#srcs'))histLater()});
-let TOUCHED=0;document.addEventListener('input',()=>{const n=Date.now();if(n-TOUCHED<30000)return;TOUCHED=n;fetch('/api/touch',{method:'POST',headers:{'X-Token':TOKEN,'Content-Type':'application/json'},body:'{}'}).catch(()=>{})});/* 入力中(保存前)も操作中として見張りに伝える。30秒に1回まで(破壊検証3回目 R29) */
+document.addEventListener('click',e=>{if(e.isTrusted&&e.target.closest&&e.target.closest('#sigSample,#mkSample'))TYPED=true});
+let TOUCHED=0;const touch=()=>fetch('/api/touch',{method:'POST',headers:{'X-Token':TOKEN,'Content-Type':'application/json'},body:'{}'}).catch(()=>{});setInterval(()=>{if(TYPED)touch()},60000);document.addEventListener('input',e=>{if(e.isTrusted)TYPED=true;const n=Date.now();if(n-TOUCHED<30000)return;TOUCHED=n;touch()});/* 入力中(保存前)も操作中として見張りに伝える。30秒に1回まで(破壊検証3回目 R29) */
 document.addEventListener('change',e=>{if(e.target.closest&&e.target.closest('#area,#kw,#inds,#srcs,#resumeChoice'))histLater()});
 const startSearch=async d=>{if(d.restart_search&&HISTN&&!confirm('「最初からやり直す」を選んでいます。前回までに調べた'+HISTN+'社も、もう一度調べます。よろしいですか'))return;const r=await post('/api/search',d);if(r.error)return alert(r.error);if(r.peer)return openPeer(r.peer);if(!r.started)return alert('この画面では、ほかの処理が動いています。少し待ってから、もう一度押してください');wasRun=true;poll()};
 $('#go').onclick=()=>startSearch(collectSearch());
@@ -810,9 +812,9 @@ $('#restart').onclick=async()=>{if(!confirm('ツールを再起動します。�
  document.body.innerHTML='<p style="padding:40px">20分待っても戻りませんでした。この表示を、そのままコピーして担当者に送ってください。（再起動の待ち時間切れ）</p>'};
 let PAGE_BUILD='';  // この画面を読み込んだときのサーバーの版。変わったら古い画面(watchBuild が読み込み直す)
 function renderTopStatus(){const e=$('#topStatus');if(!e)return;const mi=(typeof META!=='undefined'&&META&&META.message_info)||null;const ld=!!mi;const m=mi||{};e.textContent=(e.dataset.stale?'新しい版に切り替わりました。入力・探す・送る処理が終わると、この画面は自動で読み込み直されます。　':'')+($('#ver').textContent||'版 確認中')+'・文面の最終更新 '+(ld?(m.msg_mtime||'まだありません'):'確認中')+'・送信元の最終更新 '+(ld?(m.sender_mtime||'まだありません'):'確認中')}
-async function watchBuild(){try{const w=await (await fetch('/api/whoami')).json();if(!w.build)return;if(!PAGE_BUILD){PAGE_BUILD=w.build;renderTopStatus();return}if(w.build===PAGE_BUILD)return;const a=document.activeElement,typing=a&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);let busy=false;if(!typing&&!document.hidden){try{const r=await fetch('/api/job',{headers:{'X-Token':TOKEN}});if(r.ok){const j=await r.json();busy=!!(j&&(j.running||j.other))}}catch(e){}}if(typing||busy||document.hidden){const e=$('#topStatus');e.dataset.stale='1';e.style.background='#fff7e0';renderTopStatus();return}location.reload()}catch(e){}}
+async function watchBuild(){try{const w=await (await fetch('/api/whoami')).json();if(!w.build)return;if(!PAGE_BUILD){PAGE_BUILD=w.build;renderTopStatus();return}if(w.build===PAGE_BUILD)return;const a=document.activeElement,typing=TYPED||a&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);let busy=false;if(!typing&&!document.hidden){try{const r=await fetch('/api/job',{headers:{'X-Token':TOKEN}});if(r.ok){const j=await r.json();busy=!!(j&&(j.running||j.other))}}catch(e){}}if(typing||busy||document.hidden){const e=$('#topStatus');e.dataset.stale='1';e.style.background='#fff7e0';renderTopStatus();return}location.reload()}catch(e){}}
 setInterval(watchBuild,60000);
-async function showVer(){try{const w=await (await fetch('/api/whoami')).json();$('#ver').textContent='版 '+(w.build||'').slice(0,8)+(w.version?' / '+w.version.slice(0,6):'')+(w.dev?' / 開発用':'');if(!PAGE_BUILD)PAGE_BUILD=w.build||'';renderTopStatus();if(w.dev&&!document.getElementById('devBar')){const b=document.createElement('div');b.id='devBar';b.textContent='開発用の画面です(お客様に渡す版ではありません。お客様版は 127.0.0.1:8780)';b.style.cssText='background:#b3261e;color:#fff;padding:6px 12px;text-align:center;font-weight:700';document.body.prepend(b);document.title='【開発用】'+document.title}}catch(e){}}
+async function showVer(){try{const w=await (await fetch('/api/whoami')).json();$('#ver').textContent='版 '+(w.build||'').slice(0,8)+(w.version?' / '+w.version.slice(0,6):'')+(w.dev?' / 開発用':'');if(!PAGE_BUILD)PAGE_BUILD=w.build||'';renderTopStatus();const was=localStorage.getItem('fl_build');if(w.build){localStorage.setItem('fl_build',w.build);if(was&&was!==w.build){const n=$('#upd');n.hidden=false;n.textContent='新しい版に自動で入れ替わりました（版 '+w.build.slice(0,8)+'）。送信元・文面・送らないリスト・できたリストはそのままです'}}if(w.dev&&!document.getElementById('devBar')){const b=document.createElement('div');b.id='devBar';b.textContent='開発用の画面です(お客様に渡す版ではありません。お客様版は 127.0.0.1:8780)';b.style.cssText='background:#b3261e;color:#fff;padding:6px 12px;text-align:center;font-weight:700';document.body.prepend(b);document.title='【開発用】'+document.title}}catch(e){}}
 showVer();setTimeout(histLater,1500);
 (async()=>{// 別枠の画面として開かれたとき(別のタブで始めるボタン・自動の振り分け): 元の画面から渡された検索条件を1回だけ受け取って始める
  const h=new URLSearchParams(location.search).get('handoff');if(!h)return;history.replaceState(null,'',location.pathname+'?peer=1');
@@ -822,7 +824,8 @@ showVer();setTimeout(histLater,1500);
  startSearch(r.req)})();
 $('#quit').onclick=async()=>{if(!confirm('ツールを終了します。送信などの処理が動いている場合は止まります。よろしいですか'))return;try{await post('/api/quit',{})}catch(e){}document.body.innerHTML='<p style="padding:40px">終了しました。このタブは閉じてください。再び使うときは、デスクトップの「AIまるなげ営業」を押します。</p>'};
 document.title='AIまるなげ営業'+(location.port&&location.port!='8780'?'（検索'+(parseInt(location.port)-8779)+'）':'');// 別のタブで見分けがつくように
-// 画面を開く・読み込み直すたびに、公開されている最新の版と照合する。古ければ「更新する」ボタンを出すだけで、勝手には入れ替えない
+// 画面を開く・読み込み直すたびに、公開されている最新の版と照合する。古ければ(探す・送る処理が動いていないときだけ)自動で更新して、画面を読み込み直す。
+// この画面で何か入力した後は、読み込み直すと入力が消えるので入れ替えない(次に開いた時に入る)
 async function checkUpdate(){
  try{
   const r=await J('/api/update');
@@ -834,17 +837,10 @@ async function checkUpdate(){
   if(r.state==='古い'&&r.auto&&r.auto.state==='失敗'&&r.auto.message)notes.push(r.auto.message+'（'+(r.auto.at||'')+'）');
   if(r.state!=='古い'&&!r.restart_needed){if(notes.length){box.hidden=false;box.textContent=notes.join(' / ')}return}
   box.hidden=false;
-  box.textContent='新しい版があります。「更新する」を押すまでは、今の版のままです　';
-  const b=document.createElement('button');b.id='updGo';b.textContent='更新する';b.onclick=()=>doUpdate(r.build);box.appendChild(b);
-  if(r.busy){updWait=true;b.disabled=true;box.append('　探す・送る処理が終わると押せます')}
- }catch(e){}
-}
-// 版を入れ替えるのは、この関数(=利用者がボタンを押した時)だけ
-async function doUpdate(old){
- const box=$('#upd');
- try{
+  if(r.busy){updWait=true;box.textContent='新しい版があります。探す・送る処理が終わると、自動で更新されます';return}
+  if(TYPED){box.textContent='新しい版があります。入力した内容を消さないよう、次にこの画面を開いた時に自動で更新されます';return}
   box.textContent='新しい版に更新しています（数秒かかります）。終わると、この画面が自動で読み込み直されます';
-  const u=await post('/api/update',{});
+  const old=r.build;const u=await post('/api/update',{});
   if(u.error){box.textContent='更新できませんでした（前の版のまま使えます）: '+u.error;return}
   if(!u.restart){box.hidden=true;return}
   for(let i=0;i<60;i++){await new Promise(x=>setTimeout(x,1000));try{const w=await (await fetch('/api/whoami')).json();if(w.build&&w.build!==old){location.reload();return}}catch(e){}}

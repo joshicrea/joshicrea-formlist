@@ -238,14 +238,14 @@ def _update_check():
     c = updater.check()
     r = {"state": c["state"], "stale_files": c["files"], "message": c["message"]}
     if c["state"] == "古い":
-        r["message"] = "新しい版があります。ツールの画面の「更新する」を押すか、formlist_update で更新できます（押すまでは今の版のままです）。送信元・文面・送らないリスト・できたリストは残ります"
+        r["message"] = "新しい版があります。ツールの画面を開くと、自動で更新されます（formlist_update でも更新できます）。送信元・文面・送らないリスト・できたリストは残ります"
     _UPDATE_CACHE.update(at=time.time(), result=r)
     return r
 
 
 @mcp.tool()
 def formlist_update() -> dict:
-    """公開されている最新の版へ更新する(探す・送る処理が動いていないときだけ)。利用者が更新を頼んだ時だけ呼ぶ。頼まれていないのに呼ばない。画面のサーバーは自動で起動し直される。
+    """公開されている最新の版へ更新する(探す・送る処理が動いていないときだけ)。画面のサーバーは自動で起動し直される。
     mcp_server.py が更新に含まれていたときは、Claude を完全に終了して(タスクトレイも)開き直すまで、新しい道具は使えない。結果の need_restart_claude を、そのまま利用者に伝える。"""
     code, d = api("POST", "/api/update", {})
     if code != 200 or not isinstance(d, dict):

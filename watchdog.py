@@ -274,10 +274,10 @@ def wait_version(port, here, want, secs):
     return False
 
 
-# 版の入れ替えは利用者がボタンを押した時だけ(2026-12-27)。見張りは新しい版があることを記録するだけで、当てない。
-# 下の「当てる・戻す」の処理は、この値を True にしない限り通らない
-AUTO_APPLY = False
-NEW_VERSION_NOTE = "新しい版があります(画面の「更新する」を押すと入ります)"
+# 版の入れ替えは自動(2026-12-28。12-27の「ボタンを押した時だけ」は取り消し)。
+# False にすると、見張りは新しい版があることを記録するだけで当てない
+AUTO_APPLY = True
+NEW_VERSION_NOTE = "新しい版があります(まだ当てていません)"
 
 
 def need_update(here, apply_failed=None, now=None):

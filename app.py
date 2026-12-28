@@ -2132,6 +2132,7 @@ class H(BaseHTTPRequestHandler):
         if self.path != "/api/quit":  # 合言葉を通った画面・MCP からの書き込み(保存・開始・入力中の知らせ)の時刻。見張りは直近の操作中なら止めない(N3・R30)
             HUMAN["last_action"] = time.monotonic()  # 時計の巻き戻しに影響されない時計で測る(R28)
         if self.path == "/api/touch":  # 入力欄で入力している(保存前)ことの知らせ(R29)
+            HUMAN["last_typed"] = time.monotonic()
             return self.send(200, {"ok": True})
         ng_store = _NG_STORE
         if not self.headers.get("Content-Type", "").startswith("application/json"):
@@ -2278,6 +2279,9 @@ class H(BaseHTTPRequestHandler):
             # 最新版へ入れ替えて、起動し直す。探す・送るの最中(どのサーバーでも)は断る。入れ替えは、検査に全部通ったときだけ(updater.py)
             if JOB["running"] or SJOB["running"] or any((ports.job(p) or {}).get("running") for p in ports.POOL if p != PORT):
                 return self.send(409, {"error": "探す・送る処理の最中は、更新できません。終わってから、もう一度この画面を開いてください"})
+            typed = HUMAN.get("last_typed", 0.0)  # 入力のある画面は60秒ごとに知らせてくる。起動し直すと、その画面の入力が消える
+            if HUMAN["asking"] or (typed and time.monotonic() - typed < 150):
+                return self.send(409, {"error": "ほかの画面で入力中か、承認の確認中のため、いまは入れ替えません。次に画面を開いた時に自動で更新されます"})
             if not UPDATE_BUSY.acquire(blocking=False):
                 return self.send(409, {"error": "ほかの画面が、いま更新しています。数秒待ってください"})
             try:
@@ -2977,19 +2981,54 @@ def _busy_anywhere():
 
 
 def auto_update_once(why):
-    """公開の最新の版があるかを確かめて、結果を残すだけ。ファイルは入れ替えない(入れ替えは利用者がボタンを押した時の POST /api/update だけ)。
-    探す・送るの最中は何もしない(次の確認でやり直す)。戻り値は常に False(入れ替えていない)"""
+    """画面を開かなくても、公開の最新の版へ追従する。古いときだけ入れ替えて起動し直す。探す・送るの最中と、画面で直近に操作・入力があった間は
+    何もしない(次の確認でやり直す)。入れ替えは updater.apply(検査に通ったときだけ書く・立ち上がらなければ前の版へ戻す)をそのまま使う。入れ替えたら True"""
     if _busy_anywhere():
         return False
     r = updater.check()
     UPDATE_CACHE.update(at=time.time(), result=r)
     if r.get("state") in ("未確認", "見送り", "失敗", "最新"):
         updater.write_status(r["state"], r.get("message", ""))  # 常駐の確認の結果を残す(未確認・見送りが無言にならない)
-    return False
+    if (r.get("state") != "古い" and updater.build() == BUILD) or _human_recent():  # ファイルだけ先に新しくなった場合も起動し直す
+        return False
+    if not UPDATE_BUSY.acquire(blocking=False):
+        return False
+    try:
+        if _busy_anywhere() or _human_recent():
+            return False
+        try:
+            res = updater.apply()
+        except Exception:
+            _k = known_error("auto_update")  # 原文はサポート記録へ。状態表示には一覧の決まった日本語か受付番号だけ(破壊検証3 致命傷2)
+            _why = known_reason(sys.exc_info()[1])
+            _tail = update_failure_tail(_k["support_id"], sys.exc_info()[1])
+            updater.write_status("失敗", f"自動更新に失敗しました（{_why + '・' if _why else ''}受付番号 {_k['support_id']}）。"
+                                         + ("前の版のまま動いています" if _tail == "前の版のまま使えます" else _tail))
+            return False
+        UPDATE_CACHE.clear()
+        if not res["updated"] and updater.build() == BUILD:
+            return False
+        try:
+            with open(HERE / "出力" / "更新の記録.txt", "a", encoding="utf-8") as f:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S") + f" 自動更新（{why}）: {len(res['updated'])}個のファイルを入れ替えて起動し直します\n")
+        except OSError:
+            pass
+        updater.relaunch(PORT, res["backup"], version=res.get("version", ""))
+        threading.Timer(0.5, lambda: os._exit(0)).start()
+        return True
+    finally:
+        UPDATE_BUSY.release()
+
+
+def _human_recent():
+    """画面で直近10分に保存・開始・入力があった(入力のある画面は60秒ごとに知らせてくる)か、承認の窓を出している。
+    この間に起動し直すと合言葉が変わり、開いている画面が読み込み直されて入力が消える"""
+    last = HUMAN["last_action"]
+    return bool(HUMAN["asking"]) or bool(last) and time.monotonic() - last < 600
 
 
 def auto_update_loop():
-    """起動から少し待って1回(起動時)、そのあとは一定の間隔(定期)で、auto_update_once を呼ぶ(確認だけ)"""
+    """起動から少し待って1回(起動時)、そのあとは一定の間隔(定期)で、auto_update_once を呼ぶ"""
     first = float(os.environ.get("FORMLIST_AUTO_UPDATE_FIRST") or 20)
     every = float(os.environ.get("FORMLIST_AUTO_UPDATE_EVERY") or 30 * 60)  # 古い画面のまま使われないよう30分ごと(処理中は入れ替えない)
     time.sleep(first)
@@ -3126,7 +3165,7 @@ if __name__ == "__main__":
     threading.Thread(target=ensure_watchdog_task, daemon=True).start()  # 見張りの登録の自己修復(R4)
     license_check.start_background(VERSION)  # 起動時と24時間ごとに利用許可を照合する(失敗してもツールは止めない)
     muse_link_apply()  # AI設定が muse のときだけ Muse との外向き接続を始める(既定の claude_code では何もしない)
-    threading.Thread(target=auto_update_loop, daemon=True).start()  # 起動時と30分ごとに、新しい版があるかを確かめる(入れ替えはしない)
+    threading.Thread(target=auto_update_loop, daemon=True).start()  # 画面を開かなくても、起動時と30分ごとに最新の版へ追従する
     srv = Srv(("127.0.0.1", PORT), H)
     restore_interrupted()  # 番号が空いていて、自分がサーバーになると決まった後にだけ戻す(使用中の起動で、動いている送信の記録を消さない)
     url = f"http://127.0.0.1:{PORT}/"
