@@ -751,7 +751,7 @@ let HISTN=0;
 const refreshHist=async()=>{const r=await post('/api/history_status',collectSearch());const el=$('#resumeStatus');if(!el)return;if(r.error){el.textContent='';HISTN=0;return}HISTN=r.state=='match'?(r.checked||0):0;el.textContent=r.text||''};
 let histTimer=null;const histLater=()=>{clearTimeout(histTimer);histTimer=setTimeout(refreshHist,500)};
 document.addEventListener('input',e=>{if(e.target.closest&&e.target.closest('#area,#kw,#inds,#srcs'))histLater()});
-document.addEventListener('click',e=>{if(e.isTrusted&&e.target.closest&&e.target.closest('#sigSample,#mkSample'))TYPED=true});
+document.addEventListener('click',e=>{if(e.isTrusted&&e.target.closest&&e.target.closest('#sigSample,#mkSample,#muniList,#muniSel'))TYPED=true});
 let TOUCHED=0;const touch=()=>fetch('/api/touch',{method:'POST',headers:{'X-Token':TOKEN,'Content-Type':'application/json'},body:'{}'}).catch(()=>{});setInterval(()=>{if(TYPED)touch()},60000);document.addEventListener('input',e=>{if(e.isTrusted)TYPED=true;const n=Date.now();if(n-TOUCHED<30000)return;TOUCHED=n;touch()});/* 入力中(保存前)も操作中として見張りに伝える。30秒に1回まで(破壊検証3回目 R29) */
 document.addEventListener('change',e=>{if(e.target.closest&&e.target.closest('#area,#kw,#inds,#srcs,#resumeChoice'))histLater()});
 const startSearch=async d=>{if(d.restart_search&&HISTN&&!confirm('「最初からやり直す」を選んでいます。前回までに調べた'+HISTN+'社も、もう一度調べます。よろしいですか'))return;const r=await post('/api/search',d);if(r.error)return alert(r.error);if(r.peer)return openPeer(r.peer);if(!r.started)return alert('この画面では、ほかの処理が動いています。少し待ってから、もう一度押してください');wasRun=true;poll()};
@@ -843,7 +843,7 @@ async function checkUpdate(){
   const old=r.build;const u=await post('/api/update',{});
   if(u.error){box.textContent='更新できませんでした（前の版のまま使えます）: '+u.error;return}
   if(!u.restart){box.hidden=true;return}
-  for(let i=0;i<60;i++){await new Promise(x=>setTimeout(x,1000));try{const w=await (await fetch('/api/whoami')).json();if(w.build&&w.build!==old){location.reload();return}}catch(e){}}
+  for(let i=0;i<60;i++){await new Promise(x=>setTimeout(x,1000));try{const w=await (await fetch('/api/whoami')).json();if(w.build&&w.build!==old){if(TYPED){box.textContent='新しい版に入れ替わりました。入力した文を写してから、この画面を読み込み直してください';return}location.reload();return}}catch(e){}}
   box.textContent='更新のあと、画面が立ち上がるまで時間がかかっています。1分ほど待って、この画面を読み込み直してください。立ち上がらないときは、前の版へ自動で戻します'
  }catch(e){}
 }

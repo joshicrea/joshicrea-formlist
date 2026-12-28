@@ -2181,6 +2181,8 @@ class H(BaseHTTPRequestHandler):
             except Exception:
                 return self.send(500, support_error("利用の確認"))
         if self.path in ("/api/search", "/api/send", "/api/approve", "/api/manual", "/api/mail/preview", "/api/mail/send"):  # 実行系(探す・送る)。利用許可が無いときは止める。できたリストの閲覧・書き出しは止めない
+            if UPDATE_BUSY.locked():  # 入れ替えのあと起動し直すので、始めた処理は途中で止まる
+                return self.send(409, {"error": "新しい版に入れ替えています。30秒ほど待って、もう一度押してください"})
             allowed, why = license_check.gate(VERSION)
             if not allowed:
                 return self.send(403, {"error": why, "license": "denied"})
