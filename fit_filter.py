@@ -269,9 +269,31 @@ def _own_branch(row, facts):
     return ""
 
 
+def _chain_window(row, facts):
+    """店名が「○○店」でなくても、公式ページに別々の住所と支店名が3つ以上並び、問い合わせ先がサイト全体の窓口(/contact/ など)なら本部の窓口とみなす。
+    「N店舗」の数は見ない(使っている商品の導入店数や、経歴の店舗数でも書かれるため)"""
+    form, url = row.get("form_url") or "", row.get("url") or ""
+    if not form or row.get("email") or _listing(form):
+        return ""
+    fu, uu = urlparse(form), urlparse(url)
+    host = _host(url).removeprefix("www.")
+    store_host = host.count(".") >= 2 and not re.search(r"\.(?:co|or|ne)\.jp$", host) or host.count(".") >= 3
+    if not SITE_WINDOW.match(fu.path) or fu.query or uu.query or store_host:
+        return ""
+    path = re.sub(r"/index\.\w+$", "/", uu.path).rstrip("/")
+    if path and fu.path.startswith(path):
+        return ""
+    f = facts or {}
+    # 同じ住所の書き方違い(都県の有無・丁目とハイフン)は1件に数える: 区市より後の町名と最初の番号で比べる
+    places = {re.sub(r"(?:丁目|番|[-－‐−ー])$|[ 　]", "", re.sub(r"^.*?[区市]", "", a)) for a in f.get("addresses", [])}
+    if len(places) >= 3 and len(f.get("branches", [])) >= 3:
+        return f"公式ページに住所が{len(places)}件と支店名が並び、問い合わせ先はサイト全体の窓口"
+    return ""
+
+
 def _shared_form(row, facts):
     """多店舗の本部の全店共通フォームか。店舗ページ・店舗の外にあるフォーム・多店舗の証拠、の3つがそろうときだけ"""
-    why = _own_branch(row, facts)
+    why = _own_branch(row, facts) or _chain_window(row, facts)
     if why:
         return why
     shape = _common_form(row)
