@@ -1046,8 +1046,12 @@ def summarize_sendable(csv_path, fetched, checked, no_url):
     dropped = sum(1 for r in no_url if r.get("discard"))
     c["not_checked"] = max(0, c["not_checked"] - sum(RUN_STATS.get("fit_excluded", {}).values()))  # 調べたうえで外した会社は「調べなかった」に数えない
     c.update(verified=len(verified), form_ok=len(form_ok), dropped=dropped, outside=outside)
-    mail_skips = autosend.mail_target_skip_reasons(csv_path)
-    mail_only = sum(1 for r in csv_rows if r.get(EXTRA_COLS[0]) == "メールのみ")
+    only_rows = [r for r in csv_rows if r.get(EXTRA_COLS[0]) == "メールのみ"]
+    mail_only = len(only_rows)
+    # フォームとメールの両方がある会社は母数(メールのみ)に入れていないので、引く側からも外す(「メール対象 -1件」になる)。
+    # 同じ会社名の支店が並ぶので、会社名だけでなくアドレスとの組で突き合わせる
+    only_keys = {(r.get("企業名", ""), autosend._mail_of(r)) for r in only_rows}
+    mail_skips = [s for s in autosend.mail_target_skip_reasons(csv_path) if (s[0], s[1]) in only_keys]
     mail_reasons = {}
     for _n, _m, why in mail_skips:
         mail_reasons[why.split(":")[0]] = mail_reasons.get(why.split(":")[0], 0) + 1

@@ -822,7 +822,7 @@ showVer();setTimeout(histLater,1500);
  startSearch(r.req)})();
 $('#quit').onclick=async()=>{if(!confirm('ツールを終了します。送信などの処理が動いている場合は止まります。よろしいですか'))return;try{await post('/api/quit',{})}catch(e){}document.body.innerHTML='<p style="padding:40px">終了しました。このタブは閉じてください。再び使うときは、デスクトップの「AIまるなげ営業」を押します。</p>'};
 document.title='AIまるなげ営業'+(location.port&&location.port!='8780'?'（検索'+(parseInt(location.port)-8779)+'）':'');// 別のタブで見分けがつくように
-// 画面を開く・読み込み直すたびに、公開されている最新の版と照合する。古ければ(探す・送る処理が動いていないときだけ)自動で更新して、画面を読み込み直す
+// 画面を開く・読み込み直すたびに、公開されている最新の版と照合する。古ければ「更新する」ボタンを出すだけで、勝手には入れ替えない
 async function checkUpdate(){
  try{
   const r=await J('/api/update');
@@ -834,9 +834,17 @@ async function checkUpdate(){
   if(r.state==='古い'&&r.auto&&r.auto.state==='失敗'&&r.auto.message)notes.push(r.auto.message+'（'+(r.auto.at||'')+'）');
   if(r.state!=='古い'&&!r.restart_needed){if(notes.length){box.hidden=false;box.textContent=notes.join(' / ')}return}
   box.hidden=false;
-  if(r.busy){updWait=true;box.textContent='新しい版があります。探す・送る処理が終わると、自動で更新されます';return}
+  box.textContent='新しい版があります。「更新する」を押すまでは、今の版のままです　';
+  const b=document.createElement('button');b.id='updGo';b.textContent='更新する';b.onclick=()=>doUpdate(r.build);box.appendChild(b);
+  if(r.busy){updWait=true;b.disabled=true;box.append('　探す・送る処理が終わると押せます')}
+ }catch(e){}
+}
+// 版を入れ替えるのは、この関数(=利用者がボタンを押した時)だけ
+async function doUpdate(old){
+ const box=$('#upd');
+ try{
   box.textContent='新しい版に更新しています（数秒かかります）。終わると、この画面が自動で読み込み直されます';
-  const old=r.build;const u=await post('/api/update',{});
+  const u=await post('/api/update',{});
   if(u.error){box.textContent='更新できませんでした（前の版のまま使えます）: '+u.error;return}
   if(!u.restart){box.hidden=true;return}
   for(let i=0;i<60;i++){await new Promise(x=>setTimeout(x,1000));try{const w=await (await fetch('/api/whoami')).json();if(w.build&&w.build!==old){location.reload();return}}catch(e){}}

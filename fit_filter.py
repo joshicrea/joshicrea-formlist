@@ -34,7 +34,7 @@ BUILDER_SITE = re.compile(r"(^|\.)hp-ez\.com$", re.I)
 BOOKING_HOSTS = re.compile(r"(^|\.)(edisone\.jp|repitte\.jp|select-type\.com|beauty-park\.jp|kanzashi\.com|salonpos-net\.com|stekina\.com|reservia\.jp)$", re.I)
 # 「○○店」と書かれていても店舗の名前ではない言葉
 NOT_BRANCH = re.compile(r"(?:専門|代理|本|当|各|全|支|同|他|直営|系列|姉妹|理容|理髪|美容|商|飲食|喫茶|百貨|書|酒|"
-                        r"認定|取扱|導入|加盟|有名|正規|人気|老舗|優良|提携|対象|実施|登録|該当|入|来|開|閉|出|路面|個人|量販|小売|販売|旗艦)店$")
+                        r"認定|取扱|導入|加盟|有名|正規|人気|老舗|優良|提携|対象|実施|登録|該当|入|来|開|閉|出|路面|個人|量販|小売|販売|旗艦|密着|話題|繁盛|駅近|駅チカ|品|服|衣装)店$")
 # サイト直下にある全体の問い合わせ窓口の形
 SITE_WINDOW = re.compile(r"^/(?:contact|inquiry|contact-us|toiawase|otoiawase)(?:[-_]?(?:form|us))?(?:\.\w{2,5}|/(?:index\.\w+)?)?$", re.I)
 
@@ -256,6 +256,11 @@ def _own_branch(row, facts):
     if path and fu.path.startswith(path):
         return ""
     name, names = _n(row.get("name")), (facts or {}).get("branches") or []
+    # 支店名を名乗らない店(店名が「〜店」で終わらない)は外さない。本文の「地域密着店」「話題店」を他の支店と読み違えないため
+    tail = re.sub(r"[（(【\[〈《][^（()）【】\[\]〈〉《》]*[)）】\]〉》]", " ", name)  # 【髪質改善】などの飾り
+    tail = re.split(r"[|｜~～〜]", tail.strip())[0].strip()  # 「｜ヘアサロン」「～まつげ～」は店名の後ろの説明
+    if not tail.endswith("店") or NOT_BRANCH.search(tail):
+        return ""
     own = [x for x in names if x[:-1] in name]
     others = [x for x in names if not any(x.endswith(o) or o.endswith(x) for o in own)]
     others = [x for x in others if not any(x != o and x.endswith(o) for o in others)]  # 同じ店の長い呼び方は数えない

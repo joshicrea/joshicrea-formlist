@@ -1369,7 +1369,7 @@ def support_report(symptom=""):
         parts.append(f"直近の送信は全{SEND_INFO.get('total', 0)}社のうち{sum(c.values())}社を終えて止まっています(終了コード{JOB.get('code')})。")
     try:
         lic = license_check.status() or {}
-        if lic.get("state") not in (None, "", "許可"):
+        if lic.get("state") not in (None, "", "ok", "許可"):
             parts.append(f"利用の確認: {lic.get('state')}（{lic.get('reason') or 'なし'}）。")
     except Exception:
         pass
@@ -2977,47 +2977,19 @@ def _busy_anywhere():
 
 
 def auto_update_once(why):
-    """画面を開かなくても、公開の最新の版へ追従する。古いときだけ入れ替えて起動し直す。探す・送るの最中は何もしない(次の確認でやり直す)。
-    入れ替えは updater.apply(検査に通ったときだけ書く・立ち上がらなければ前の版へ戻す)をそのまま使う。入れ替えたら True"""
+    """公開の最新の版があるかを確かめて、結果を残すだけ。ファイルは入れ替えない(入れ替えは利用者がボタンを押した時の POST /api/update だけ)。
+    探す・送るの最中は何もしない(次の確認でやり直す)。戻り値は常に False(入れ替えていない)"""
     if _busy_anywhere():
         return False
     r = updater.check()
     UPDATE_CACHE.update(at=time.time(), result=r)
     if r.get("state") in ("未確認", "見送り", "失敗", "最新"):
         updater.write_status(r["state"], r.get("message", ""))  # 常駐の確認の結果を残す(未確認・見送りが無言にならない)
-    if r.get("state") != "古い":
-        return False
-    if not UPDATE_BUSY.acquire(blocking=False):
-        return False
-    try:
-        if _busy_anywhere():
-            return False
-        try:
-            res = updater.apply()
-        except Exception:
-            _k = known_error("auto_update")  # 原文はサポート記録へ。状態表示には一覧の決まった日本語か受付番号だけ(破壊検証3 致命傷2)
-            _why = known_reason(sys.exc_info()[1])
-            _tail = update_failure_tail(_k["support_id"], sys.exc_info()[1])
-            updater.write_status("失敗", f"自動更新に失敗しました（{_why + '・' if _why else ''}受付番号 {_k['support_id']}）。"
-                                         + ("前の版のまま動いています" if _tail == "前の版のまま使えます" else _tail))
-            return False
-        UPDATE_CACHE.clear()
-        if not res["updated"] and updater.build() == BUILD:
-            return False
-        try:
-            with open(HERE / "出力" / "更新の記録.txt", "a", encoding="utf-8") as f:
-                f.write(time.strftime("%Y-%m-%d %H:%M:%S") + f" 自動更新（{why}）: {len(res['updated'])}個のファイルを入れ替えて起動し直します\n")
-        except OSError:
-            pass
-        updater.relaunch(PORT, res["backup"], version=res.get("version", ""))
-        threading.Timer(0.5, lambda: os._exit(0)).start()
-        return True
-    finally:
-        UPDATE_BUSY.release()
+    return False
 
 
 def auto_update_loop():
-    """起動から少し待って1回(起動時)、そのあとは一定の間隔(定期)で、auto_update_once を呼ぶ"""
+    """起動から少し待って1回(起動時)、そのあとは一定の間隔(定期)で、auto_update_once を呼ぶ(確認だけ)"""
     first = float(os.environ.get("FORMLIST_AUTO_UPDATE_FIRST") or 20)
     every = float(os.environ.get("FORMLIST_AUTO_UPDATE_EVERY") or 30 * 60)  # 古い画面のまま使われないよう30分ごと(処理中は入れ替えない)
     time.sleep(first)
@@ -3154,7 +3126,7 @@ if __name__ == "__main__":
     threading.Thread(target=ensure_watchdog_task, daemon=True).start()  # 見張りの登録の自己修復(R4)
     license_check.start_background(VERSION)  # 起動時と24時間ごとに利用許可を照合する(失敗してもツールは止めない)
     muse_link_apply()  # AI設定が muse のときだけ Muse との外向き接続を始める(既定の claude_code では何もしない)
-    threading.Thread(target=auto_update_loop, daemon=True).start()  # 画面を開かなくても、起動時と6時間ごとに最新の版へ追従する
+    threading.Thread(target=auto_update_loop, daemon=True).start()  # 起動時と30分ごとに、新しい版があるかを確かめる(入れ替えはしない)
     srv = Srv(("127.0.0.1", PORT), H)
     restore_interrupted()  # 番号が空いていて、自分がサーバーになると決まった後にだけ戻す(使用中の起動で、動いている送信の記録を消さない)
     url = f"http://127.0.0.1:{PORT}/"

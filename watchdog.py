@@ -274,6 +274,12 @@ def wait_version(port, here, want, secs):
     return False
 
 
+# 版の入れ替えは利用者がボタンを押した時だけ(2026-12-27)。見張りは新しい版があることを記録するだけで、当てない。
+# 下の「当てる・戻す」の処理は、この値を True にしない限り通らない
+AUTO_APPLY = False
+NEW_VERSION_NOTE = "新しい版があります(画面の「更新する」を押すと入ります)"
+
+
 def need_update(here, apply_failed=None, now=None):
     """更新が要るかだけを確かめる(ファイルは書き換えない)。返す: (状態の文字, 公開側の版, 要るか)。戻した版の保留(24時間)と、
     当てられなかった版の保留(同じ版で APPLY_FAIL_MAX 回続けて当てられなければ24時間。破壊検証3回目 R27)も見る"""
@@ -291,7 +297,7 @@ def need_update(here, apply_failed=None, now=None):
         af = apply_failed if isinstance(apply_failed, dict) else {}
         if rv and af.get("version") == rv and int(af.get("count", 0) or 0) >= APPLY_FAIL_MAX and 0 <= (time.time() if now is None else now) - float(af.get("last", 0)) < ROLLBACK_HOLD:
             return f"公開されている版({rv})は{af.get('count')}回続けて当てられなかったため、{ROLLBACK_HOLD // 3600}時間は当て直しません", rv, False
-        return "古い", rv, True
+        return ("古い", rv, True) if AUTO_APPLY else (NEW_VERSION_NOTE, rv, False)
     except Exception as e:
         return f"更新を確かめられない({type(e).__name__})", "", False
 
@@ -311,6 +317,8 @@ def apply_update(here):
             return "公開側の版が取れないため、更新は行いません(止め直しもしません)", [], None, ""
         if info and rv and info.get("version") == rv and 0 <= time.time() - float(info.get("last", 0)) < ROLLBACK_HOLD:
             return f"公開されている版は前に更新して画面が立たなかった版のため、{ROLLBACK_HOLD // 3600}時間は当て直しません", [], None, rv
+        if not AUTO_APPLY:
+            return NEW_VERSION_NOTE, [], None, rv
         res = updater.apply()
     except Exception as e:
         return f"更新できない({type(e).__name__})", [], None, ""
