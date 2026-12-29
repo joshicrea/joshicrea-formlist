@@ -132,7 +132,7 @@ def save_key(key):
     """計測キーを保存する(sender.json には書かない・応答にも出さない)。形が違えば ValueError。"""
     key = str(key).strip()
     if not KEY_OK.fullmatch(key):
-        raise ValueError("計測キーは、英数字と - _ だけの32〜128文字です。設定の文のとおりに貼ってください")
+        raise ValueError("許可キーの形が違います。英数字と - _ だけの32〜128文字です。受け取った許可キーを、前後に空白を入れずそのまま貼ってください")
     tmp = KEY_FILE.with_name(KEY_FILE.name + ".tmp")  # 途中で落ちても今の鍵を壊さない(一時ファイルに書いてから差し替える)
     tmp.write_text(key, encoding="utf-8")
     os.replace(tmp, KEY_FILE)

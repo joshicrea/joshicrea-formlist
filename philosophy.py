@@ -14,7 +14,7 @@ KIND_RIDEN = re.compile(r"理念|想い|思い(?!切|出|込|違|つき|がけ)|
 KIND_KODAWARI = re.compile(r"こだわ|大切に|心がけ|心掛け|寄り添|第一に|守")
 
 # 候補から外す文(予約・クーポン・料金・営業時間・アクセス・求人・プライバシー・ナビ)
-EXCLUDE = re.compile(r"予約|クーポン|キャンペーン|キャンペイン|料金|価格|円|税込|営業時間|定休|アクセス|求人|採用|スタッフ募集|プライバシー|個人情報|"
+EXCLUDE = re.compile(r"予約|クーポン|キャンペーン|キャンペイン|料金|価格|円|税込|営業時間|定休|アクセス|求人|採用|スタッフ募集|プライバシー|個人情報|クッキー|Cookie|アクセス解析|アナリティクス|閲覧履歴|情報を(?:取得|収集|利用)|第三者に(?:提供|開示)|同意(?:した|いただいた)ものと|同意の上[でに]?(?:ご利用|閲覧|ご覧)|利用規約|"
                      r"お問い?合わ?せ|TEL|Tel|tel|電話|〒|住所|ログイン|カート|Copyright|©|メニュー|ご利用ください|詳しくはこちら|"
                      r"クリック|タップ|ホットペッパー|HOT PEPPER|ポイント|割引|OFF|%|％|SALE|セール|ブログ更新|お知らせ|NEWS|news|￥|¥|感染|営業再開|通常営業|短縮営業|休業|緊急事態|コロナ|ウイルス|消毒|購入|通販|ショップ|ストア|販売|送料|在庫|人材|求めています|一緒に働|仲間を|◎|★|☆|♪|♥|❤|人気|おすすめ|オススメ|口コミ|評判|ランキング", re.I)
 # どの会社にも当てはまる文(減点。単独で根拠にしない)
@@ -26,7 +26,8 @@ STOP_NOUN = {"お客様", "お客さま", "私たち", "わたし", "当店", "�
 NOUN = re.compile(r"[一-龥]{2,}|[ァ-ヶー]{3,}")
 
 PAGE_LINK = re.compile(r"理念|コンセプト|concept|想い|思い|こだわり|特徴|強み|私たちについて|わたしたちについて|代表|メッセージ|ご挨拶|挨拶|about|philosophy|message|feature|policy|vision|mission|story|ストーリー|大切にしてい", re.I)
-SKIP_LINK = re.compile(r"予約|reserv|booking|member|login|password|regist|会員登録|ログイン|求人|採用|recruit|privacy|faq|よくある|blog|news|topics|sitemap|policy.*privacy", re.I)
+SKIP_LINK = re.compile(r"予約|reserv|booking|member|login|password|regist|会員登録|ログイン|求人|採用|recruit|privacy|faq|よくある|blog|news|topics|sitemap|policy.*privacy|"
+                       r"プライバシー|個人情報|サイトポリシー|サイトの(?:ご)?利用|利用規約|特定商取引|cookie|クッキー|セキュリティ|terms|/policy(?:/|\.|$)|site-?policy|情報(?:の)?取り扱い|情報(?:の)?取扱", re.I)  # 理念ページと取り違えやすい方針ページ(個人情報・サイト・利用規約)を選ばない(12-29 検収の直し残し2)
 
 MIN_SCORE = 5
 CONCEPT_BONUS = 2  # 理念・コンセプト等のページから拾った文への加点(ページ自体が方針を書く場所のため)

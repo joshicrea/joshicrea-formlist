@@ -1810,7 +1810,9 @@ class H(BaseHTTPRequestHandler):
         if preview:
             save_settings(last_max=mx)  # D-9: 前回の最大の社数(読み込み直し・起動し直しでも戻る)
             if key[-1] is None:  # 送れる会社が0。理由は /api/targets の skipped に出る
-                return self.send(409, {"error": "送れる会社がありません。理由は「送らない会社」の一覧に出ています", "code": "nothing_to_send"})
+                sk = LAST_PLAN.get("skipped") or []
+                why = "・".join(dict.fromkeys(s.get("text", "") for s in sk[:3] if s.get("text")))  # 画面に理由の一覧が無い経路でも、止まった理由を返事に入れる
+                return self.send(409, {"error": "送れる会社がありません。" + (why + "(送らない会社 %d社)。結果を見るでリストを選び直すか、送信元・文面を直してください" % len(sk) if why else "結果を見るでリストを選び直してください"), "code": "nothing_to_send", "skipped": sk[:20]})
             skipped_n = len(LAST_PLAN.get("skipped") or []) if LAST_PLAN.get("digest") == key[-1] else 0
 
             def ok(k=key, pt=parts, n=skipped_n):  # 確認の出力に、印と同じ確認番号が出たときだけ印を立てる(見せた全文と印を一致させる)
@@ -2379,7 +2381,7 @@ class H(BaseHTTPRequestHandler):
                         skipped.append({"項目": k, "いまの値": cur, "届いた値": str(d[k]), "差分": settings_guard.diff_text(cur, str(d[k]))})
                         del d[k]
             if new_key is not None and not proposal_links.KEY_OK.fullmatch(str(new_key).strip()):
-                return self.send(400, {"error": "計測キーは、英数字と - _ だけの32〜128文字です。設定の文のとおりに貼ってください"})
+                return self.send(400, {"error": "許可キーの形が違います。英数字と - _ だけの32〜128文字です。受け取った許可キーを、前後に空白を入れずそのまま貼ってください"})
             url = str(d.get("資料URL", "")).strip()
             if url and not (re.fullmatch(r"https?://[^\s{}【】]+", url) or proposal_links.TEMPLATE_OK.fullmatch(url)):  # {識別} は https://ホスト/階層/?t={識別} の形だけ許す
                 return self.send(400, {"error": "資料URLは https:// か http:// で始まる、空白のないURLにしてください（先方にそのまま届きます）"})

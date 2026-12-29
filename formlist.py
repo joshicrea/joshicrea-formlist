@@ -1371,7 +1371,7 @@ def loop_stop_reason(sendable, limit, use_google, google_blocked, stop_asked, po
     """探して調べる繰り返しを止める理由を1つ返す(続けるなら空文字)。止まった理由を画面と記録に同じ言葉で出すために、判定をここに集める。
     目標に届いた/止める指示/地図を使わない/地図が止められた/候補の上限/0件が続いた/検索を使い切った/流せない回が続いた の順に見る"""
     if sendable >= limit:
-        return f"目標に届きました（送れる会社 {sendable}社・目標 {limit}社）"
+        return f"目標に届きました（送り先の候補 {sendable}社・目標 {limit}社。実際に送れるかは、送る準備でホームページの照合などを通ったあとに決まります）"
     if stop_asked:
         return "止める指示が出ました"
     if not use_google:
@@ -1471,7 +1471,7 @@ def check_step(rows, a, ng_store, budget, cache):
             return n_send, len(todo)
         take = max(1, (a.limit - n_send) * CHECK_PER_SENDABLE)
         batch, todo = todo[:take], todo[take:]
-        log(f"\n{len(batch)}社のホームページで、問い合わせフォームを探します（送れる会社は今 {n_send}社・目標 {a.limit}社。1社あたり数秒〜十数秒）...")
+        log(f"\n{len(batch)}社のホームページで、問い合わせフォームを探します（連絡先が見つかった会社は今 {n_send}社・目標 {a.limit}社。1社あたり数秒〜十数秒）...")
         for c in run_checks(batch, resume_checks=a.resume_checks, retry_limit=a.check_retry_limit,
                             official_research=a.official_research, budget=budget, ng_store=ng_store, stop_check=stop_requested):
             cache[c["_budget_line_id"]] = c
@@ -1937,10 +1937,10 @@ def _main(budget=None):
     log(f"\n2つの数: 連絡先が見つかった会社 {reached}社（目標の数え方）"
         + (f" / うち、そのまま送れる会社（自動送信の対象） {auto_ok}社" if auto_ok is not None else " / そのまま送れる会社は数えられませんでした"))
     if reached >= a.limit:
-        log(f"\n目標どおり、送れる会社（問い合わせフォームかメールアドレスが見つかった会社）を{reached}社そろえました")
+        log(f"\n目標どおり、連絡先（問い合わせフォームかメールアドレス）が見つかった会社を{reached}社そろえました。実際に送れるかは、送る準備でホームページの照合などを通ったあとに決まります")
     else:
         why = "止める指示で止めたため" if stop_requested() else ("候補を集める上限（検索する数の上限）に達したため" if (RUN_STATS.get("auto_stopped_budget") or fetched_new >= a.fetch_limit) else "探せる範囲の候補を調べ尽くしたため")
-        log(f"\n送れる会社は{reached}社で、目標の{a.limit}社には届きませんでした（{why}）。検索する数の上限を増やすか、場所・業種を広げて探し直してください")
+        log(f"\n連絡先が見つかった会社は{reached}社で、目標の{a.limit}社には届きませんでした（{why}）。検索する数の上限を増やすか、場所・業種を広げて探し直してください")
     if hist_key and hist_state:  # 探索履歴を保存する。調べ済み=出力した会社+対象外になった会社(目標数で切り捨てた送れる会社は次回に拾えるよう入れない)
         try:
             newly = history_excluded_keys(cache.values(), ng_store)  # 最後の保存でも、取得の失敗は対象外に入れない(途中の保存と同じ決まり。2026-12-02)

@@ -355,7 +355,7 @@ def build_plan(csv_path, include_supplemented, gate, max_count, message_path, se
     if max_count is not None:  # 送れない会社(書き出し・文面・件名・連絡先)を外したあとで切る。10社と指定したら、送れる会社が10社あれば10社になる
         over += max(0, len(keep_todo) - max_count)
         keep_todo, keep_bodies, subjects, labels = keep_todo[:max_count], keep_bodies[:max_count], subjects[:max_count], labels[:max_count]
-    stop = "" if keep_todo else ("送れる会社がありません" if not skipped else "送れる会社がありません(理由は送らない会社の一覧)")
+    stop = "" if keep_todo else ("送れる会社がありません" if not skipped else "送れる会社がありません(送らない会社と理由は、送る内容の「送らない会社」に会社ごとに出ます)")
     return {"todo": keep_todo, "bodies": keep_bodies, "subjects": subjects, "labels": labels, "skipped": skipped,
             "digest": plan_digest(keep_todo, keep_bodies, sender, message_path) if keep_todo else None, "over_limit": over, "stop": stop}
 
