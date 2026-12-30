@@ -543,8 +543,8 @@ def formlist_sender_set(fields: dict, overwrite: bool = False) -> dict:
 @mcp.tool()
 def formlist_bug_report(summary: str, detail: str, contact: str) -> dict:
     """利用者の不具合を開発者へ届ける。許可キーと版は自動で付く(聞かない)。件名(60字まで)・内容(800字まで・何をしたらどうなったか)・連絡先メールを利用者に確かめ、
-    送る内容の全文を見せて、利用者が「送って」と言ってから呼ぶ。送ると受付番号つきのメールが連絡先へ届き、直って公開されたら完了のメールが届く。
-    連絡先は受付と完了の連絡にだけ使われ、対応が終わって90日で消える。返り値の message をそのまま伝え、receipt(受付番号)を控えるよう案内する。"""
+    送る内容の全文を見せて、利用者が「送って」と言ってから呼ぶ。送ると受付番号が返る。いまはメールは届かない(受付のメールも、直ったあとの完了のメールもない)ので、そう伝える。
+    連絡先は受付側に残り、対応が終わって90日で消える。返り値の message をそのまま伝え、receipt(受付番号)を控えるよう案内する。"""
     code, d = api("POST", "/api/bug_report", {"summary": summary, "detail": detail, "contact": contact})
     return d if code == 200 else {"error": d.get("error")}
 

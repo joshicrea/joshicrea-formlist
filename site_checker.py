@@ -121,6 +121,7 @@ MAX_BYTES = 3_000_000  # 1ページで読む上限。フッターの電話・住
 MAX_HOPS = 5
 MAX_SECONDS = 30  # 1ページ(または robots.txt)の読み込み全体の上限。1秒に1バイトずつ送る相手で、いつまでも止まらないように
 ROBOTS_MAX_BYTES = 500_000  # Google の robots.txt の解釈上限(500 KiB)と同じ
+ROBOTS_RETRY_WAIT = 4  # 秒。robots.txt が確認できなかったとき、1回だけ取り直すまでの待ち。この秒数の効果は未測定(取り直しの有効性だけ12/15社で確認)
 
 
 def _read_limited(r, limit):
@@ -169,6 +170,16 @@ class Site:
         origin = f"{p.scheme}://{p.netloc}"
         if origin in self.robots:
             return self.robots[origin]
+        res = self._fetch_robots(origin)
+        if res == "unknown":
+            # 通信の一時的な失敗・429・5xx は1回だけ取り直す(2026-12-30: 自社向け268社で取得失敗15社のうち12社が取り直しで読めた)。
+            # それでも確認できなければ従来どおり確認不能(許可とは読まない)
+            time.sleep(ROBOTS_RETRY_WAIT)
+            res = self._fetch_robots(origin)
+        self.robots[origin] = res
+        return res
+
+    def _fetch_robots(self, origin):
         res = "unknown"
         rurl = origin + "/robots.txt"
         try:
@@ -200,7 +211,6 @@ class Site:
                 break
         except requests.RequestException:
             res = "unknown"
-        self.robots[origin] = res
         return res
 
     def allowed(self, url):

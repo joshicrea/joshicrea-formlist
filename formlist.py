@@ -551,7 +551,9 @@ def store_identity_key(r):
     return None
 
 
-def dedupe_checked_by_url(rows):
+def dedupe_checked_by_url(rows, prefer=None):
+    """同じ店の行を1つにまとめる。先に見つけた行を残す。prefer(行)が真の行(連絡先が見つかった行)が後にあり、先の行が偽なら、後の行を残す
+    (先の行が連絡先なしだと、連絡先ありの行が捨てられ、最後の数が途中の数より減るため)"""
     seen, kept, removed = {}, [], []
     for r in rows:
         key = store_identity_key(r)
@@ -560,6 +562,10 @@ def dedupe_checked_by_url(rows):
             continue
         if key in seen:
             base = seen[key]
+            if prefer and prefer(r) and not prefer(base):
+                r, base = base, r  # 残すのは後の行(base の位置へ入れ替える)。捨てるのは先の行(r)
+                kept[kept.index(r)] = base
+                seen[key] = base
             dup = f'{r.get("name", "")} / {r.get("source", "")}'.strip(" /")
             old = base.get("duplicate_removed", "")
             base["duplicate_removed"] = (old + " | " if old else "") + dup
@@ -1406,6 +1412,33 @@ def is_sendable_row(c, ng_store=None):
                 and c.get("verdict") != "取得失敗" and not c.get("exclude_reason") and not is_output_ng(c, ng_store))
 
 
+def _sendable_identity(c):
+    """送れる会社を数えるときの「同じ店」の鍵。途中の数・出力に入れる行の選び方・最後の数が、同じ鍵で同じ店を1社に数える"""
+    return store_identity_key(c) or c.get("_budget_line_id") or id(c)
+
+
+def count_sendable_unique(rows, ng_store=None):
+    """連絡先が見つかった会社の数。同じ店(store_identity_key が同じ)は1社に数える。止める判定と最後の数の、共通の数え方"""
+    seen = set()
+    for c in rows:
+        if is_sendable_row(c, ng_store):
+            seen.add(_sendable_identity(c))
+    return len(seen)
+
+
+def select_until_limit(examined, limit, ng_store=None):
+    """調べた順の行から、連絡先が見つかった会社(同じ店は1社)が目標数に届くところまでを出力に入れる。
+    重複を除く前に数えると、重複を除いたあとの最後の数が目標を割る(途中の数と最後の数の食い違い)ので、途中の数と同じ数え方で数える"""
+    picked, seen = [], set()
+    for c in examined:
+        if len(seen) >= limit:
+            break
+        picked.append(c)
+        if is_sendable_row(c, ng_store):
+            seen.add(_sendable_identity(c))
+    return picked
+
+
 def _prepare_targets(rows, a, ng_store, budget, quiet=False):
     """dedupe_places 済みの行から、調べる対象(targets)を決める。HPの補完・同じ店の畳み込み・NG・大手の除外まで。
     quiet=True は小分けの途中(同じ行を何度も通るため、件数の行は出さない)。戻りは辞書"""
@@ -1456,14 +1489,7 @@ def check_step(rows, a, ng_store, budget, cache):
     todo = [t for t in info["targets"] if t["_budget_line_id"] not in cache]
 
     def sendable_now():
-        seen, n = set(), 0
-        for c in cache.values():
-            if is_sendable_row(c, ng_store):
-                key = store_identity_key(c) or c["_budget_line_id"]
-                if key not in seen:
-                    seen.add(key)
-                    n += 1
-        return n
+        return count_sendable_unique(cache.values(), ng_store)
 
     while True:
         n_send = sendable_now()
@@ -1873,12 +1899,7 @@ def _main(budget=None):
         return 1
     examined = [cache[t["_budget_line_id"]] for t in targets if t["_budget_line_id"] in cache]
     contact_before_cut = sum(1 for c in examined if is_sendable_row(c, ng_store))  # 出力を目標数で切る前の数。contact_found は切ったあとの数で、目標に届いた回は常に目標数ちょうどになる(実際に何社集まったかを残す)
-    checked, n_send = [], 0
-    for c in examined:  # 送れる会社が目標数に届いたところまでを出力に入れる(最後の回で調べすぎた分は入れない)
-        if n_send >= a.limit:
-            break
-        checked.append(c)
-        n_send += 1 if is_sendable_row(c, ng_store) else 0
+    checked = select_until_limit(examined, a.limit, ng_store)  # 送れる会社(同じ店は1社)が目標数に届いたところまでを出力に入れる(最後の回で調べすぎた分は入れない)
     over = len(examined) - len(checked)
     if over:
         log(f"送れる会社が目標の{a.limit}社に届いたため、そのあとに調べた{over}社は出力に入れません")
@@ -1891,7 +1912,7 @@ def _main(budget=None):
     log(f"\n{len(checked)}社のホームページを調べました")
     if RUN_STATS.get("not_checked_stopped"):
         log(f"止める指示で止めました。まだ調べていなかった {RUN_STATS['not_checked_stopped']}社はリストに入れていません")
-    checked, rededuped = dedupe_checked_by_url(checked)
+    checked, rededuped = dedupe_checked_by_url(checked, prefer=lambda r: is_sendable_row(r, ng_store))
     if rededuped:
         no_url += rededuped
         log(f"official HP re-search duplicate removed: {len(rededuped)}")

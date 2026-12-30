@@ -212,13 +212,59 @@ SCENES = [
 ANCHORS = tuple(w for sc in SCENES for w in sc[9])
 
 
+# 提案の語が、開く催しの意味でなく別の意味で文面にあるときの前後の言葉(開催を作り話にしない)。誤って外すより、取り込むほうの害が大きいので、典型だけを固く置く
+_OTHER_BEFORE = ("無料", "お試し", "トライアル", "顧客", "ユーザー", "利用者", "購入", "購買", "サービス", "操作", "導入", "UX", "ＵＸ", "お客様")
+_OTHER_AFTER = re.compile(
+    r"(?:の?後|の?前|終了後|談|版|期間|プラン|価値|向上|設計|品質|を(?:良|高|改善|損)|レポート|記)"  # イベント後・体験談・体験版・体験を良くする 等
+    r"|[^。\n]{0,14}?(?:ではありません|ではなく|ではない|はありません|は(?:行|実施|開催)(?:いたし|し)?ません)")  # 否定
+
+
+_USED_FOR = re.compile(r"[^。\n]{0,6}?(?:で|に)(?:使う|使用|利用|ご利用|用いる|使える)")  # 「ワークショップで使う機材」: 催しを売るのでなく、道具や場を売る文
+_OFFER_CUE = re.compile(r"開催|開く|開き|開い|実施|主催|ご提案|企画")  # 紛らわしい語(単独の「体験」「イベント」)が催しを指すと言える、同じ文の中の言葉
+_VAGUE_TERMS = ("体験", "イベント")
+
+
+def _sentence_around(text, pos):
+    start = max(text.rfind("。", 0, pos), text.rfind("\n", 0, pos)) + 1
+    ends = [i for i in (text.find("。", pos), text.find("\n", pos)) if i != -1]
+    return text[start:min(ends) if ends else len(text)]
+
+
+def _plain_other_sense(text, term_pos, term_end):
+    pre = text[max(0, term_pos - 8):term_pos]
+    return any(pre.endswith(w) for w in _OTHER_BEFORE) or bool(_OTHER_AFTER.match(text[term_end:term_end + 24])) or bool(_USED_FOR.match(text[term_end:term_end + 24]))
+
+
+def _doc_has_real_event(text):
+    """文面に、別の意味の言葉に囲まれていない、催しそのものを指す語(制作体験・ワークショップ・体験会)が1つでもあるか"""
+    return any(not _plain_other_sense(text, m.start(), m.end()) for term in ("制作体験", "ワークショップ", "体験会") for m in re.finditer(re.escape(term), text))
+
+
+def _other_sense(text, term_pos, term_end, term="", matched="", doc_event=False):
+    if _plain_other_sense(text, term_pos, term_end):
+        return True
+    # 向きは「催しだと言えるときだけ数える」。制作体験・ワークショップ・体験会は催しそのものを指すので、別の意味の言葉が前後に無ければ数える。
+    # 単独の「体験」「イベント」は別の意味に使われやすいので、同じ文に催しを開く言葉(開催・開く・実施・主催・ご提案・企画)があるか、
+    # 同じ文面に本物の催しの語があるとき(説明の文が別の行にあり、催しの案内は別の行にある文面)だけ数える
+    if term in _VAGUE_TERMS and not matched.endswith("会") and not doc_event and not _OFFER_CUE.search(_sentence_around(text, term_pos)):
+        return True
+    return False
+
+
 def proposal_phrases(template, kind_terms, strict=False):
     """送る文面(template)に実際にある提案の具体語を、kind_terms の順(strict でなければ続けて全提案語)に並べた [(語, 提案の句)]。同じ句は1つ。無ければ []"""
     text = template or ""
     base = "本物のお花を使った" if ("本物のお花" in text or "本物の花" in text) else ""
     out, seen, spans = [], set(), []
+    doc_event = _doc_has_real_event(text)
     for term in (tuple(kind_terms) if strict else tuple(kind_terms) + PROPOSAL_TERMS):
-        m = re.search(r"(?:(?<![一-龥ぁ-んァ-ヶー])(?!企業向けの)[一-龥ぁ-んァ-ヶー]{1,4}の)?" + re.escape(term) + ("会?" if term == "体験" else ""), text)  # 「企業向けの」は相手の会社を指す語で、書き出しでは不自然なので前置きに取らない
+        m = None
+        for cand in re.finditer(r"(?:(?<![一-龥ぁ-んァ-ヶー])(?!企業向けの)[一-龥ぁ-んァ-ヶー]{1,4}の)?" + re.escape(term) + ("会?" if term == "体験" else ""), text):  # 「企業向けの」は相手の会社を指す語で、書き出しでは不自然なので前置きに取らない
+            tpos = text.find(term, cand.start())
+            if _other_sense(text, tpos, cand.end(), term, cand.group(0), doc_event):  # 無料体験・顧客体験・イベントの後・「イベントのご案内ではありません」は、開く催しではない
+                continue
+            m = cand
+            break
         if not m or (base + m.group(0)) in seen:
             continue
         pos = text.find(term, m.start())  # 語そのものの位置。別の語の一部(制作体験の「体験」)なら、同じ提案の言い換えなので候補にしない

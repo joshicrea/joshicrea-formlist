@@ -155,6 +155,15 @@ class EmptyOpenerError(ValueError):
 def render(text, name, opener, sender):
     """{企業名}{書き出し}{署名}を置き換える。書き出し差込がある文面は、空欄なら停止する"""
     if "{書き出し}" in text and not opener.strip():
+        # 文面に提案の語(制作体験・ワークショップ・体験・イベント)が1つも無いと、下書きは作れない。作り話の書き出しは入れず、
+        # {書き出し}が単独の行なら、その行だけを外して送る(文の途中にある文面は、行を外すと文が壊れるので、今までどおり止める)
+        import philosophy
+        lines = text.split("\n")
+        alone = [i for i, ln in enumerate(lines) if "{書き出し}" in ln and ln.strip() == "{書き出し}"]
+        if alone and text.count("{書き出し}") == len(alone) and not philosophy.proposal_phrases(text, philosophy.PROPOSAL_TERMS, strict=True):
+            text = "\n".join(ln for i, ln in enumerate(lines) if i not in alone)
+            opener = ""
+    if "{書き出し}" in text and not opener.strip():
         raise EmptyOpenerError("書き出しが空欄のため、この会社には送りません（ホームページから特徴が取れず、送る文面にも提案の語が見つからないため、下書きを作れませんでした。文面に提案の語を入れるか、書き出しを直します）")
     text = text.replace("{企業名}", name.strip()).replace("{署名}", sender.get("署名", "")).replace("{書き出し}", opener.strip())
     if sender.get("資料URL"):  # 空のときは置き換えない: {資料URL}が残り、送信前の「差し込みの取り残し」で止まる

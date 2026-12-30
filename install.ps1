@@ -247,12 +247,24 @@ function Find-ProfileSource {
     if (Test-Path -LiteralPath $Root) {
         foreach ($f in @(Get-ChildItem -LiteralPath $Root -Filter "撤去前の設定と出力_*" -Directory -ErrorAction SilentlyContinue)) {
             $kept = [IO.Path]::Combine($f.FullName, "sender.json")
-            # 見本のままの送信元しか無い撤去前フォルダは、取り込み元にしない(最新だからと選ぶと、ダウンロードにある有効な設定zipを押しのけて見本が入る)
-            if ((Test-Path -LiteralPath $kept) -and -not (Test-SampleSender $kept)) { $hits += $f }
+            if (-not (Test-Path -LiteralPath $kept)) { continue }
+            # 読み取れない sender.json の撤去前フォルダは、取り込み元にしない(選ぶと取り込みで読めず導入が止まる)。理由を出して外す。元のファイルには触らない
+            if (-not (Test-SenderReadable $kept)) { Write-Host "撤去前の設定 $($f.Name) の sender.json を読み取れなかったので、取り込み元にしません（そのファイルはそのまま残します）"; continue }
+            # 見本のままの送信元しか無い撤去前フォルダは、取り込み元にしない(最新だからと選ぶと、ダウンロードにある有効な設定zipを押しのけて見本が入る)。外した理由を出す
+            if (Test-SampleSender $kept) { Write-Host "撤去前の設定 $($f.Name) は、送信元が見本のままなので、取り込み元にしません"; continue }
+            $hits += $f
         }
     }
     if ($hits.Count -eq 0) { return "" }
     return ($hits | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+}
+
+# sender.json が読み取れる形か(ファイルが開けて、JSON として読める)。読めないものを取り込み元に選ばないための確認。例外は外へ出さない
+function Test-SenderReadable([string]$Path) {
+    try {
+        $null = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        return $true
+    } catch { return $false }
 }
 
 # sender.json が見本のまま。本人がまだ書いていない状態か
@@ -450,7 +462,9 @@ try {
     $names = @($items | ForEach-Object { $_.Name })
     $old = [IO.Path]::Combine($AppDir, $Manifest)
     if (Test-Path $old) {
-        foreach ($n in @(Get-Content -LiteralPath $old -Encoding UTF8)) {
+        $oldNames = @()
+        try { $oldNames = @(Get-Content -LiteralPath $old -Encoding UTF8 -ErrorAction Stop) } catch { Write-Host "前の版のファイル一覧($Manifest)を読み取れなかったので、前の版にあって今の版に無いファイルの片づけは、今回は行いません（元のメッセージ: $($_.Exception.Message)）" }
+        foreach ($n in $oldNames) {
             if ($n -and ($names -notcontains $n) -and ($KeepNames -notcontains $n) -and -not $n.StartsWith(".")) { Remove-Item -LiteralPath ([IO.Path]::Combine($AppDir, $n)) -Recurse -Force -ErrorAction SilentlyContinue }
         }
     }
@@ -546,7 +560,9 @@ try {
                     $to = [IO.Path]::Combine($dest, $f.Name)
                     # 本人がまだ直していない(無い、またはひな形と同じ)ときだけ入れる
                     $tpl = [IO.Path]::Combine($AppDir, "文面ひな形", $f.Name)
-                    $isTpl = (Test-Path $to) -and (Test-Path $tpl) -and ((Get-FileHash -LiteralPath $to).Hash -eq (Get-FileHash -LiteralPath $tpl).Hash)
+                    $isTpl = $false
+                    try { $isTpl = (Test-Path $to) -and (Test-Path $tpl) -and ((Get-FileHash -LiteralPath $to -ErrorAction Stop).Hash -eq (Get-FileHash -LiteralPath $tpl -ErrorAction Stop).Hash) }
+                    catch { Write-Host "文面\$($f.Name) を読み取れなかったので、上書きせずそのままにします（元のメッセージ: $($_.Exception.Message)）"; $skipped += "文面\$($f.Name)"; continue }
                     if (-not (Test-Path $to) -or $isTpl) { Copy-Item -LiteralPath $f.FullName -Destination $to -Force; $added++ }
                 }
             } elseif ($it.Name -eq "出力" -and $it.PSIsContainer) {

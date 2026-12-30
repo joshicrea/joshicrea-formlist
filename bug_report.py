@@ -21,16 +21,16 @@ class Config:
     timeout: int = 12
 
 
-FIELD_JA = {"summary": "件名(60字まで・必須)", "detail": "内容(800字まで)", "contact": "連絡先メールアドレス(完了の連絡に使います)"}
+FIELD_JA = {"summary": "件名(60字まで・必須)", "detail": "内容(800字まで)", "contact": "連絡先メールアドレス(メールの形で入れてください)"}
 MAIL_JA = {"sent": "受付番号つきのメールをお送りしました。",
            "failed": "受付メールは送れませんでした。受付番号を控えてください。",
-           "held": "受付メールは送りませんでした。受付番号を控えてください。"}
+           "held": "いまはメールは届きません(受付のメールも、直ったあとの完了のメールもありません)。受付番号を控えてください。"}
 
 
 def _post(cfg, body):
     key = cfg.read_key()
     if not key:
-        return None, {"error": "許可キーが設定されていません。設定の「計測キー」に、担当者から届いた鍵を入れてから送ります。"}
+        return None, {"error": "許可キーが設定されていません。設定画面の「許可キー」の行の「設定する」から、担当者から届いた鍵を入れてから送ります。"}
     body = dict(body, service_id=cfg.service_id, version=cfg.version)
     try:
         r = requests.post(cfg.url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"), timeout=cfg.timeout,
