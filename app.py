@@ -2204,7 +2204,7 @@ class H(BaseHTTPRequestHandler):
     def _post(self):
         if not self.guard(True):
             return
-        if self.path != "/api/quit":  # 合言葉を通った画面・MCP からの書き込み(保存・開始・入力中の知らせ)の時刻。見張りは直近の操作中なら止めない(N3・R30)
+        if self.path not in ("/api/quit", "/api/auto_update_once"):  # 合言葉を通った画面・MCP からの書き込み(保存・開始・入力中の知らせ)の時刻。見張りは直近の操作中なら止めない(N3・R30)。MCP起動の更新の合図は人の操作ではない(数えると、直後の更新が「直近10分に操作あり」で必ず見送られる)
             HUMAN["last_action"] = time.monotonic()  # 時計の巻き戻しに影響されない時計で測る(R28)
         if self.path == "/api/touch":  # 入力欄で入力している(保存前)ことの知らせ(R29)
             HUMAN["last_typed"] = time.monotonic()

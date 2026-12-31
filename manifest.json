@@ -1,7 +1,7 @@
 {
- "version": "44317bf596e3",
+ "version": "ba0f918e650c",
  "files": {
-  "app.py": "293b6f3e9efc6664745f05b2e13cd6a1ad32da2e7da380587d7afa9fd91c6610",
+  "app.py": "73f9de29f829ef8e11e9bd2c510d11b5fda09cff1a35e1a07008e7ea242ec3fd",
   "ui.html": "5f501a0c94f53bb031da245fb38b7a7ea79030818d79dee7493de18ee813e605",
   "ai_engine.py": "a19546aae3cfab3c769a20083b357320910b1100ac975261521f6a41020d6bea",
   "muse_link.py": "ca26ccf1d3f6f96dd59d053b3c97f9cd6345a6459468ad3338f1559da8cfac3a",
@@ -15,7 +15,7 @@
   "google_places_text_source.py": "54b82a25528d1369f1842956d64b0fd240ed31a544ff991ac6900360aa681b74",
   "hp_finder.py": "e63ea228b10833af90b3207c2185902ab55d1aba76e09d19620fb730dc89ef41",
   "hp_verify.py": "79016ee8e31e5f1adede522707b7ff5d186d46336043d9b4a42a1eff79ef7d51",
-  "license_check.py": "8c11fcf0a04bf00bf8b220a4fe7a3886133b4f6f7bd13294d1cf0c511e1322b4",
+  "license_check.py": "84d20bbdb510c94b13fc681a6bd91ccc75bf3c74d3d950bdd526baec12688c24",
   "bug_report.py": "38cf42f652344ba37ed3f64faf37faa7619a2bfaf2014ac4274ec8e0ff5540a6",
   "limited_http_budget.py": "229b0b36fcec3af27c287f405b79ece1ca4a912b35b936467e5ede6d0e87e0f3",
   "mail_channel.py": "2c933418cc2162c0903a00d8d29916749f49bcd92a95d4423f65e88d859950a3",
