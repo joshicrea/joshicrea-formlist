@@ -594,7 +594,7 @@ async function saveMsg(){S.err='';const k=S.msgInd,before=sState();
  if(!$('#msubjRow').hidden&&$('#msubj').value.trim()!==S.subj0){const rs=await post('/api/message/subject',{industry:k,subject:$('#msubj').value});if(rs.error){$('#mprob').hidden=false;$('#mprob').innerHTML=errHtml(rs);S.err=errHtml(rs);renderSend();return}}
  const r=await post('/api/message',{[k]:assemble()});
  if(r.error){$('#mprob').hidden=false;$('#mprob').innerHTML=errHtml(r);S.err=errHtml(r);renderSend();return}
- await refreshMeta(true);S.flash=(before=='s4'||before=='s5')?'文面を直したので、もう一度送る内容を出します。':'文面を保存しました。';$('#msgSaved').textContent='保存しました。';
+ await refreshMeta(true);const nt=(Array.isArray(r.notices)?r.notices:[]).map(p=>p.text).join(' ');S.flash=((before=='s4'||before=='s5')?'文面を直したので、もう一度送る内容を出します。':'文面を保存しました。')+(nt?' '+nt:'');$('#msgSaved').textContent='保存しました。';
  renderMsgOptions();showMsg();renderSend()}
 $('#saveMsg').onclick=saveMsg;
 // 新しい業種の文面: 一覧に無い業種名を入れて作る。保存は既存の「この文面を保存」(POST /api/message)を使う。作った業種名は message_info の orphans(新しい分類への対応が無い名前)として戻ってくるので、renderMsgOptions が選択肢に入れる

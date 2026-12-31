@@ -10,6 +10,7 @@ import io
 import json
 import os
 import re
+import unicodedata
 import secrets
 import shutil
 import socket
@@ -1151,16 +1152,76 @@ def templates_for(p):
     return out
 
 
+_WHO = r"(?:(?:ご|御)担当(?:者)?(?:の方)?(?:さま|様|殿|各位)?|担当(?:者)?(?:さま|様|殿|各位)|代表者?(?:さま|様))"
+_NG = r"[^。！？!?:・■●▼◆※]"  # 文・項目名・箇条書きの行は宛名にしない
+_ADDR_LINE = re.compile(rf"^{_NG}{{0,80}}?(?:御中|{_WHO}|\{{企業名\}}(?:さま|様)?)(?:へ|宛)?[、,]?$")
+_ADDR_LEAD = re.compile(rf"^\{{企業名\}}{_WHO}(?![にのがはもとをへでさ様殿各者])")  # 後ろの文字は巻き戻しで短い「ご担当者」に化けないよう「さ様殿各者」も除く
+_ADDR_PERSON = re.compile(rf"^{_NG}{{0,12}}?{_WHO}(?:へ)?[、,]?$")
+_ADDR_EXACT = re.compile(rf"^\{{企業名\}}(?:御中|{_WHO})(?:へ|宛)?[、,]?$")  # 行の全体が「{企業名} + 御中か担当者の言い方」だけの宛名の行
+_HEAD_LINES = 5  # 宛名は頭の5行(空行を除く)だけで数える
+
+
+def _norm_line(s):
+    s = unicodedata.normalize("NFKC", s)
+    return "".join(c for c in s if not c.isspace() and unicodedata.category(c) != "Cf").strip("【】[]")
+
+
+def duplicated_frames(text):
+    """文面に宛名の行・{書き出し}・{署名} が2回以上入っているか。(確かな名前の一覧, 迷う名前の一覧) を返す。
+    確かな形だけが送る内容を止める(message_problems)。迷う形は知らせるだけ(message_notices・止めない)。
+    確か(止める): 行の全体が「{企業名} + 御中か担当者の言い方」だけの宛名の行が全文で2つ・{署名}2つ・{書き出し}2つ(画面の印《署名》・全角の波括弧・CR改行・全角の空白も同じに数える)。
+    迷う(知らせるだけ): 頭の5行にある宛名らしい行を合わせて2つ数えた形(例「ご担当者さま、」「株式会社見本 ご担当者様へ」「担当者様」「運送会社のご担当者さまへ」)。本文の見出し・1つの宛名に2人・折り返した行も、ここに入りうる。
+    数えない: 句点・コロン・箇条書きの記号がある行・頭の5行より後の行・「御中」「{企業名}」だけの行のすぐ次の担当者の行(2行で1つの宛名)。
+    見ていない形: 「○○様」のように担当者・御中を含まない言い方の宛名の2回書き(公開版でも知らせない)。"""
+    text = re.sub(r"\r\n?", "\n", str(text)).replace("《署名》", "{署名}").replace("《会社ごとの書き出し》", "{書き出し}").replace("《相手の会社名》", "{企業名}")
+    text = unicodedata.normalize("NFKC", text)  # 全角の波括弧｛署名｝も同じに数える
+    raw = [_norm_line(x) for x in text.split("\n")]
+    head = [i for i, x in enumerate(raw) if x][:_HEAD_LINES]
+    n = 0
+    prev = None
+    for i in head:
+        x = raw[i]
+        if not (_ADDR_LINE.match(x) or _ADDR_LEAD.match(x)):
+            prev = None
+            continue
+        pair = prev == i - 1 and re.search(r"(御中|\{企業名\})$", raw[prev]) and _ADDR_PERSON.match(x) and "{企業名}" not in x and "会社" not in x
+        w = 0 if pair else max(1, len(re.findall(_WHO, x)))
+        n += w
+        prev = i
+    sure, maybe = [], []
+    if sum(1 for x in raw if _ADDR_EXACT.match(x)) >= 2:
+        sure.append("宛名")
+    elif n >= 2:
+        maybe.append("宛名")
+    if text.count("{書き出し}") >= 2:
+        sure.append("書き出しの位置")
+    if text.count("{署名}") >= 2:
+        sure.append("署名")
+    return sure, maybe
+
+
 def message_problems(templates):
-    """使う文面に残った見本の文字・置き換わらない記号(文面の保存の検査と同じく、正しく置き換わる4つの記号は止めない)"""
+    """使う文面に残った見本の文字・置き換わらない記号(文面の保存の検査と同じく、正しく置き換わる4つの記号は止めない)と、宛名・署名の2回入り"""
     import placeholders
     out = []
     words = placeholders.sample_words()
     for label, text in templates.items():
+        name = "標準の文面" if label == "標準" else f"文面({label})"
         for w in placeholders.leftovers(text, words, known_ok=True)[:1]:
-            name = "標準の文面" if label == "標準" else f"文面({label})"
             what = f"見本の「{w['word']}」" if w["kind"] == "見本" else (f"置き換わらない「{w['word']}」" if w["word"] else "閉じていない括弧")
             out.append({"field": "文面", "kind": "文面に見本の文字", "template": label, "industry": "default" if label == "標準" else label, "text": f"{name}に、{what}が残っています"})
+        for what in duplicated_frames(text)[0]:
+            out.append({"field": "文面", "kind": "文面の重複", "template": label, "industry": "default" if label == "標準" else label, "text": f"{name}に、{what}が2回入っています。文面の画面で1つにしてください"})
+    return out
+
+
+def message_notices(templates):
+    """迷う形の知らせ(送る内容は止めない。保存の応答の notices で画面に出す)"""
+    out = []
+    for label, text in templates.items():
+        name = "標準の文面" if label == "標準" else f"文面({label})"
+        for what in duplicated_frames(text)[1]:
+            out.append({"field": "文面", "kind": "文面の重複かも", "template": label, "industry": "default" if label == "標準" else label, "text": f"{name}に、{what}が2回入っているかもしれません(送る内容は止めていません)。文面の画面で確かめてください"})
     return out
 
 
@@ -2663,7 +2724,7 @@ class H(BaseHTTPRequestHandler):
                 filelock.atomic_write(MSG / f"{k}.txt", v, encoding="utf-8")  # 書き込みの途中で落ちても、半分の文面にならない(波2 A)
             # 見本の文字が残っていても保存はできる(途中で保存したい人のため)。送る内容を出すところで止まる。ここでは何が残っているかを返す
             probs = message_problems({("標準" if k == "default" else k): v for k, v in saved.items()})
-            return self.send(200, {"ok": True, "problems": probs, "parts": {k: split_message(v) for k, v in saved.items()}, "skipped": skipped, "backup": str(kept) if kept else None})
+            return self.send(200, {"ok": True, "problems": probs, "notices": message_notices({("標準" if k == "default" else k): v for k, v in saved.items()}), "parts": {k: split_message(v) for k, v in saved.items()}, "skipped": skipped, "backup": str(kept) if kept else None})
         if self.path == "/api/message/pattern":
             # 業種の型(パターン)ごとの文面テンプレートを1つ保存する: {"number": 番号, "text": 本文}。既定(_fill_only)は、専用ファイルが無い番号にだけ入れる
             import patterns
