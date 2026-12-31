@@ -301,6 +301,27 @@ function Test-SampleSender([string]$Path) {
     }
 }
 
+# 送信元が全部見本ではないとき、案内が要る状態かを返す。Test-SampleSender が false を返した後に呼ぶ
+# partial は、本人の値の欄と、見本の文字のままの欄が混ざっている状態。unreadable は読み取れない状態。空の文字列は案内が要らない状態
+# 2026-11-26 再検証周で見つかった不具合: 全部見本のときしか案内が出ず、一部の欄だけ見本が残る人と読めない人は何も言われなかった
+function Get-SenderLeftover([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return "" }
+    try {
+        $j = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
+    } catch { return "unreadable" }
+    if ($null -eq $j -or $j -isnot [System.Management.Automation.PSCustomObject]) { return "" }
+    $stack = New-Object System.Collections.Stack
+    foreach ($p in @($j.PSObject.Properties)) { $stack.Push($p.Value) }
+    while ($stack.Count -gt 0) {
+        $v = $stack.Pop()
+        if ($null -eq $v) { continue }
+        if ($v -is [string]) { if ($v.Trim() -match '^【[^【】]*】\z') { return "partial" }; continue }
+        if ($v -is [System.Management.Automation.PSCustomObject]) { foreach ($q in @($v.PSObject.Properties)) { $stack.Push($q.Value) }; continue }
+        if ($v -is [array]) { foreach ($e in $v) { $stack.Push($e) } }
+    }
+    return ""
+}
+
 # 上書きする前の控え。見本そのものと同じ中身なら控えない。控えの名前は「元の名前_置き換え前_日時.拡張子」で、同じ場所に置く
 # 戻り値: 上書きしてよいとき $true。控えが要るのに作れなかったときは $false を返し、呼び出し元は上書きしない
 function Backup-BeforeReplace([string]$Path) {
@@ -476,7 +497,7 @@ try {
             Copy-Item -LiteralPath $it.FullName -Destination $dest -Recurse -Force
         } else { Copy-Item -LiteralPath $it.FullName -Destination $dest -Force }
     }
-    Set-Content -LiteralPath $old -Value $names -Encoding UTF8
+    try { Set-Content -LiteralPath $old -Value $names -Encoding UTF8 -ErrorAction Stop } catch { Write-Host "新しいファイル一覧($Manifest)を書き込めなかったので、次回の導入で、今回増えたファイルの片づけが行われない場合があります。導入はこのまま続けます（元のメッセージ: $($_.Exception.Message)）" }
     New-Item -ItemType Directory -Force -Path $SettingsDir | Out-Null
     # これまで app の中に置かれていた本人の設定を、設定の置き場へ写す(置き場に無いものだけ。元は消さない)。ここで写さないと、下で見本を置いたあとに、本人の設定が「置き場と違う中身」として衝突扱いになる
     foreach ($n in @("sender.json", "message_adoptions.json", "計測キー.txt")) {
@@ -579,6 +600,13 @@ try {
     }
     if (Test-SampleSender $senderPath) {
         $profileNote = "送信元はまだ見本のままです。Claude Code に、担当者から届いた「設定の文」を貼って送ると、送信元と文面が入ります（導入と使い方の「2 最初の1回だけ」）。"
+    } else {
+        $left = Get-SenderLeftover $senderPath
+        if ($left -eq "partial") {
+            $profileNote = "送信元の一部の欄が、見本の文字（【…】）のままです。画面の送信元の欄を開いて、その欄を自分の内容に直します（導入と使い方の「2 最初の1回だけ」）。"
+        } elseif ($left -eq "unreadable") {
+            $profileNote = "送信元（sender.json）を読み取れなかったので、中身を確かめられていません。ほかのソフトで開いていないかを見て、もう一度導入します。直らないときは担当者に連絡します。"
+        }
     }
     Write-Host "配置しました: $AppDir"
 } finally {

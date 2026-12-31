@@ -190,6 +190,7 @@ table.op textarea{min-height:76px;font-size:15px;padding:8px 10px}tr.fullrow td{
   <details class="dt" style="margin-top:14px"><summary>送らない会社に入れたもの（ここから戻せます）</summary><div id="nglist"></div></details></div></section>
 <section id="c">
  <div class="now" id="now_c"></div>
+ <p class="hint" id="eventNote" role="status" hidden></p>
  <div class="card" id="c_main">
   <div id="c_cond">
    <div class="sumline" id="condSum" hidden></div>
@@ -204,6 +205,7 @@ table.op textarea{min-height:76px;font-size:15px;padding:8px 10px}tr.fullrow td{
    <h3 class="eh">送信元（相手に見える名前と連絡先）</h3><p class="hint">一度保存すれば残ります。</p>
    <p class="hint"><label>受け取った「設定ファイル」があれば、ここで読み込めます（今の内容は置き換わります）:<input type="file" id="importFile" accept=".json,application/json"></label><br><label>許可キー（担当者から届いた鍵・初回だけ）:<input type="password" id="importKey" autocomplete="off" size="40"></label></p>
    <div class="row" id="sender"></div>
+   <div class="fld" id="f_催しを開く提案"><label for="s_催しを開く提案">体験・イベントを開くご提案ですか</label><select id="s_催しを開く提案"><option value="">まだ選んでいません</option><option value="はい">はい（体験・イベント・ワークショップを開く提案です）</option><option value="いいえ">いいえ（ほかのご提案です）</option></select><p class="hint">「はい」のときだけ、ホームページから特徴が取れない会社に、文面の提案に沿った書き出しの下書きを自動で入れます。選ぶまでは入れません（書き出しの行を外して送る内容を作ります）。</p></div>
    <div class="fld" id="f_署名"><label for="s_署名">署名</label><p class="hint">住所・電話・お名前と、不要ならご返信くださいの案内を入れます（法律で決まっている表示です）。</p><textarea id="s_署名" style="min-height:130px"></textarea><p class="ferr" id="e_署名" hidden></p><button class="btn sub sm" id="sigSample" type="button" style="margin-top:8px">見本を入れる</button></div>
    <div class="actions"><button class="btn sub" id="saveSender" type="button">この送信元を保存</button> <button class="lnk" id="senderClose" type="button">閉じる</button></div>
   </div>
@@ -482,6 +484,7 @@ const B=(id,t,cls)=>`<button class="btn ${cls||'big'}" id="${id}" type="button">
 function on(id,fn){const e=$('#'+id);if(e)e.onclick=fn}
 function renderSend(){if(!$('#now_c'))return;if(!META.send_state){band(NW+'読み込んでいます。少し待ちます。');return}
  const st=sState(),j=JOB,fl=S.flash?esc(S.flash):'';
+ const en=(META.event_offer||{}).notice||'',enEl=$('#eventNote');enEl.hidden=!en;enEl.innerHTML=en?esc(en)+(st!='s0'?' <button class="lnk" data-go="催しを開く提案" type="button">選ぶ</button>':''):'';  // リストが無い間(s0)は送信元の欄が開けないので、ボタンは出さない
  const prep=j.running&&j.name=='確認',sending=j.running&&j.name=='本番送信';
  initSmax();$('#now_c').classList.toggle('stick',(st=='s4'||st=='s5')&&!j.running);
  ['#c_cond','#c_sum','#senderEdit','#msgEdit','#c_plan','#c_run','#condMore','#aiSend'].forEach(x=>show(x,false));show('#senderLine',!S.editSender);show('#msgLine',!S.editMsg);show('#senderClose',!(st=='s1'||st=='s2'&&senderProbs().length));
@@ -523,11 +526,16 @@ document.addEventListener('click',e=>{const t=e.target.closest('[data-go],[data-
  S.editSender=true;S.editMsg=false;renderSend();const f=t.dataset.go,el=f?$('#s_'+f):$('#s_会社名');if(el){el.scrollIntoView({block:'center'});el.focus()}});
 function renderSenderForm(){const s=META.sender||{};
  $('#sender').innerHTML=SF.map(k=>`<div class="fld" id="f_${k}"><label for="s_${k}">${k}${SF_OPT[k]?`<span class="opt">（${SF_OPT[k]}）</span>`:''}</label><input type="text" id="s_${k}" value="${esc(k=='件名'||k=='資料URL'?toMarks(s[k]):s[k])}" autocomplete="off">${SF_HINT[k]?`<p class="hint">${SF_HINT[k]}</p>`:''}<p class="ferr" id="e_${k}" hidden></p></div>`).join('');
- $('#s_署名').value=s['署名']||''}
+ $('#s_署名').value=s['署名']||'';
+ const eo=META.event_offer||{};  // 欄は「いまの状態」を見せる。引き継ぎで有効な「はい」は「はい」と見せるが、触らなければ保存しない。文面が変わったあとは空に戻して、答え直してもらう
+ S.eoInit=eo.state=='yes'?'はい':eo.state=='no'?'いいえ':'';$('#s_催しを開く提案').value=S.eoInit}
 $('#sigSample').onclick=()=>{const g=k=>$('#s_'+k).value.trim();const lines=[[g('会社名'),g('氏名')].filter(Boolean).join(' '),[g('郵便番号')?'〒'+g('郵便番号'):'',g('住所')].filter(Boolean).join(' '),g('電話')?'電話 '+g('電話'):'',g('メール')?'メール '+g('メール'):'','今後このようなご案内が不要でしたら、このアドレスに不要とご返信ください。以後お送りしません。'].filter(Boolean);
  if($('#s_署名').value.trim()&&!confirm('いまの署名を、見本で置き換えます（保存するまでは元に戻せます）。よろしいですか'))return;$('#s_署名').value=lines.join('\n');$('#s_署名').focus()};
 $('#senderClose').onclick=()=>{S.editSender=false;renderSend()};
-async function saveSender(){S.err='';S.flash='';const before=sState(),d={};FIELDS.forEach(k=>d[k]=k=='件名'||k=='資料URL'?fromMarks($('#s_'+k).value):$('#s_'+k).value);
+function syncEventChoice(){const el=$('#s_催しを開く提案');if(!el)return;const eo=META.event_offer||{};const init=eo.state=='yes'?'はい':eo.state=='no'?'いいえ':'';  // 文面・選択・送信元を保存して最新の状態に変わったとき、この欄と初期値だけを入れ直す(書きかけのほかの欄は触らない)
+ if(el.value===(S.eoInit||''))el.value=init;  // 利用者がまだ触っていない欄だけ。触った(書きかけの)選択は消さない
+ S.eoInit=init}
+async function saveSender(){S.err='';S.flash='';const before=sState(),d={};FIELDS.forEach(k=>d[k]=k=='件名'||k=='資料URL'?fromMarks($('#s_'+k).value):$('#s_'+k).value);const eoNow=$('#s_催しを開く提案').value;if(eoNow!==(S.eoInit||''))d['催しを開く提案']=eoNow;  // 選んだ欄を変えたときだけ送る(引き継ぎの「はい」を、ほかの欄の保存で書き込まない・文面が変わったあとの「はい」を黙って更新しない)
  const r=await post('/api/sender',d);if(r.error){S.err=errHtml(r);renderSend();return}
  await refreshMeta(true);const left=Array.isArray(r.problems)?r.problems:senderProbs();
  if(left.length){S.editSender=true;S.flash='保存しました。'}else{S.editSender=false;S.flash=(before=='s4'||before=='s5')?'送信元を直したので、もう一度送る内容を出します。':'保存しました。'}
@@ -792,7 +800,7 @@ function status(){const j=JOB,mine=j.name=='探す',last=(j.lines.filter(l=>l.tr
  $('#jobbar').classList.toggle('on',!!j.running);const canStop=(!!j.running&&(mine||j.name=='手動入力'))||!!os;$('#stop').hidden=!canStop;$('#stop2').hidden=!canStop;
  if(j.running){$('#jobname').textContent=JN[j.name]||'処理をしています';const c=cnt();$('#jobline').textContent=mine?last:(j.name=='本番送信'&&c.has&&c.total?`${c.done}／${c.total}社`:'')}}
 async function refreshMeta(quiet){const sf=$('#sfile'),m=await J('/api/meta'+(sf&&sf.value?'?file='+encodeURIComponent(sf.value):''));if(!m||m.error){if(!quiet){S.err=esc((m&&m.error)||'ツールから読み込めませんでした');renderSend()}return}
- const prev=META.send_state;META=m;syncPopSrc();if(!$('#sender').children.length)renderSenderForm();
+ const prev=META.send_state;META=m;syncPopSrc();if(!$('#sender').children.length)renderSenderForm();else syncEventChoice();
  const st=META.send_state;if(st!=prev&&(st=='s4'||st=='s5'))S.T=null;if(st!='s7')S.leave7=false;renderSend()}
 async function poll(){clearInterval(timer);const t=async()=>{const j=await J('/api/job');if(j.error)return;JOB=j;const mine=j.name=='探す',sj=['確認','本番送信'].includes(j.name);paint('#log',mine);paint('#log2',!mine);status();manPaint(j);
  if(j.running)wasRun=true;

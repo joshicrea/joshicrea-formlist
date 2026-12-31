@@ -124,17 +124,20 @@ def resolve_row(row, message_path, sender, pick_message, use_industry=None):
 
 KANA_ONLY = re.compile(r'[ァ-ヶーぁ-ゖ 　]{0,40}')
 
+CHOICE_KEYS = ('催しを開く提案', '催しを開く提案の文面')  # 書き出しの下書きを入れるかの選択とその照合番号(philosophy.EVENT_KEY・FP_KEY)
+
 def sender_view(effective):
     """送信元の照合値を作るときの見え方。採用のあとに足された設定は照合から外す:
     資料URL=本文の置き換えにだけ使う(本文の照合値が変わらなければ、採用した全文に影響しない)。
     フリガナ=氏名の読み仮名。値は照合せず、読み仮名の文字だけであることを changed_parts で別に確かめる(自由な文字列は通さない)。
     氏名・メール・電話・郵便番号・住所・会社名・件名・署名が変われば照合値が変わる。新しい項目を足したときも、この見え方に入れない限り止まる(安全側)"""
-    return {k: v for k, v in effective.items() if k not in ('資料URL', 'フリガナ')}
+    return {k: v for k, v in effective.items() if k not in ('資料URL', 'フリガナ') + CHOICE_KEYS}  # 催しを開く提案とその照合番号は、書き出しの下書きを入れるかの選択で、承認した全文・送信元の宛名や連絡先には影響しない
 
 def _sender_matches(effective, recorded):
     """採用記録の作り方(フリガナ・資料URLのキーが空であった/無かった/全項目で照合した)のどれでも、その後に足されただけなら一致とみなす"""
     v = sender_view(effective)
-    return recorded in {digest(effective), digest(v), digest(dict(v, フリガナ='')), digest(dict(v, 資料URL='')), digest(dict(v, フリガナ='', 資料URL=''))}
+    keep_values = {k: x for k, x in effective.items() if k not in CHOICE_KEYS}  # 全項目(フリガナ・資料URLの値を含めた記録)から、選択の2項目だけを外した見え方
+    return recorded in {digest(effective), digest(keep_values), digest(v), digest(dict(v, フリガナ='')), digest(dict(v, 資料URL='')), digest(dict(v, フリガナ='', 資料URL=''))}
 
 def changed_parts(name, url, body, sender):
     """採用時から変わった要素を、全文・件名・送信元・フリガナのうち実際に違うものだけ返す(採用記録のない会社は[])"""

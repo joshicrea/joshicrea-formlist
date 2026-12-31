@@ -160,10 +160,16 @@ def render(text, name, opener, sender):
         import philosophy
         lines = text.split("\n")
         alone = [i for i, ln in enumerate(lines) if "{書き出し}" in ln and ln.strip() == "{書き出し}"]
-        if alone and text.count("{書き出し}") == len(alone) and not philosophy.proposal_phrases(text, philosophy.PROPOSAL_TERMS, strict=True):
+        # 催しを開く提案を「はい」と選んでいない送信元は、提案の語があっても作り話の下書きを入れない(選んでもらう形。選んでいないことは画面と送る内容の注意に出る)
+        yes = philosophy.event_offer_state(sender, text) == "yes"
+        if alone and text.count("{書き出し}") == len(alone) and (not yes or not philosophy.proposal_phrases(text, philosophy.PROPOSAL_TERMS, strict=True)):
             text = "\n".join(ln for i, ln in enumerate(lines) if i not in alone)
             opener = ""
     if "{書き出し}" in text and not opener.strip():
+        import philosophy
+        if philosophy.event_offer_state(sender, text) != "yes" and philosophy.proposal_phrases(text, philosophy.PROPOSAL_TERMS, strict=True):
+            raise EmptyOpenerError("書き出しが空欄のため、この会社には送りません（体験・イベントを開くご提案かを、まだ選んでいない(または文面が変わったあとで答え直していない)ため、自動の下書きを入れていません。"
+                                   "送信元の「体験・イベントを開くご提案ですか」を選ぶか、書き出しを自分で書きます。書き出しが文の途中にある文面は、行を外せないので、書き出しが要ります）")
         raise EmptyOpenerError("書き出しが空欄のため、この会社には送りません（ホームページから特徴が取れず、送る文面にも提案の語が見つからないため、下書きを作れませんでした。文面に提案の語を入れるか、書き出しを直します）")
     text = text.replace("{企業名}", name.strip()).replace("{署名}", sender.get("署名", "")).replace("{書き出し}", opener.strip())
     if sender.get("資料URL"):  # 空のときは置き換えない: {資料URL}が残り、送信前の「差し込みの取り残し」で止まる
@@ -172,18 +178,34 @@ def render(text, name, opener, sender):
     return re.sub(r"\n{3,}", "\n\n", text).strip() + "\n"
 
 
-def prepare_message_plan(todo, message_path, sender, use_industry=None):
+def auto_draft_keys(rows):
+    """リストの行(辞書)のうち、書き出しが道具の自動の下書き(作り方の印が自動)の会社の (企業名, フォームURL)。人・AIが書いた行と、印の無い古い行は入らない"""
+    import philosophy
+    autos = set(philosophy.AUTO_OPENER_SOURCES.values())
+    return {(r.get("企業名", ""), r.get("問い合わせフォームURL 無ければメール", "")) for r in rows if (r.get("書き出しの作り方") or "").strip() in autos}
+
+
+def prepare_message_plan(todo, message_path, sender, use_industry=None, auto_keys=None):
     """会社単位の空書出しを除外し、対象と本文の対応を保つ。IO等の別障害は握りつぶさない。
-    use_industry=画面③「今回使う文面」(今回の呼び出しだけ・保存しない。会社ごとの指定がある会社には効かない)"""
+    use_industry=画面③「今回使う文面」(今回の呼び出しだけ・保存しない。会社ごとの指定がある会社には効かない)
+    auto_keys=書き出しが自動の下書きの会社の (企業名, フォームURL)(auto_draft_keys)。1社ずつの道は「送る内容を出す」を通らないので、
+    その会社の文面で「催しを開く提案」が「はい」でないとき(更新前に作られた下書きなど)は、書き出しを空として扱う"""
     ready, bodies, rejected = [], [], []
     for row in todo:
         try:
             row, template, local_sender = message_adoption.resolve_row(row, message_path, sender, pick_message, use_industry)
             name, url, industry, opener, _hp = row
+            _case = message_adoption.case_for(name, url)  # 本人が全文を採用した会社(文面の指定だけの記録は除く)の書き出しは、印が自動のままでも消さない
+            if auto_keys and (name, url) in auto_keys and (opener or "").strip() and not (_case and not _case.get("assigned_only")):
+                import philosophy
+                if philosophy.event_offer_state(local_sender, template) != "yes":
+                    opener = ""
+                    row = (name, url, industry, opener, _hp)
             if "{書き出し}" in template and not (opener or "").strip():  # 空欄を理由に送れなくしない。業種の文面に沿った自動の下書きを入れる(画面では下書きの印が付く)
                 import philosophy
-                opener = philosophy.fallback_opener(template)
-                row = (name, url, industry, opener, _hp)
+                if philosophy.event_offer_state(local_sender, template) == "yes":  # 「催しを開く提案」を選んだ送信元だけ。選んでいなければ空のまま(render が書き出しの行を外す)
+                    opener = philosophy.fallback_opener(template)
+                    row = (name, url, industry, opener, _hp)
             body = render(template, name, opener, local_sender)
             message_adoption.validate_body(name, url, body, sender)
         except (EmptyOpenerError, message_adoption.AdoptionError) as exc:
@@ -1129,9 +1151,9 @@ def manual_precheck(csv_path, sender_path, message_path, company_name, use_indus
     row = (r["企業名"], r.get("問い合わせフォームURL 無ければメール", ""), r.get("業種", ""), r.get("書き出し", ""), r.get("HP URL", ""))
     if not re.match(r"https?://", row[1]):
         return row, None, ("この会社はフォームのURLがありません(メールのみ)。手動入力の対象外です", "この会社はメールで送る方で扱います。「メールで送る」を使ってください")
-    todo, bodies, rejected = prepare_message_plan([row], message_path, sender, use_industry)
+    todo, bodies, rejected = prepare_message_plan([row], message_path, sender, use_industry, auto_keys=auto_draft_keys(rows))
     if rejected or len(todo) != 1:
-        whys = "、".join(f"{n}: {why}" for n, _u, why in rejected)
+        whys ="、".join(f"{n}: {why}" for n, _u, why in rejected)
         fix = ("「2 結果を見る」でこの会社の書き出しを入れてから、もう一度押してください(書き出しの下書きを使うこともできます)"
                if any("書き出しが空欄" in why for _n, _u, why in rejected) else "「文面」の画面で、この会社に使う文面を確かめてください")
         return row, None, ("本文を作れないため停止: " + (whys or "この会社の文面を決められません"), fix)
@@ -1576,7 +1598,7 @@ def check_adopted_message(csv_path, sender_path, message_path, company_name):
     try:
         if message_adoption.case_for(row[0], row[1]) is None:
             raise message_adoption.AdoptionError("採用記録のない企業は本文検査対象外")
-        todo, bodies, rejected = prepare_message_plan([row], message_path, sender)
+        todo, bodies, rejected = prepare_message_plan([row], message_path, sender, auto_keys=auto_draft_keys(rows))
         if rejected or len(todo) != 1:
             print("本文生成を停止:", rejected)
             return 5
@@ -1804,6 +1826,16 @@ def run_mail(a, sender, gate):
     return 0
 
 
+def preview_event_notice(sender, message_path, todo):
+    """送る内容を出す(--preview)の先頭に出す、催しを開く提案の注意(無ければ空)。対象の各社が実際に使う文面の本文(業種ごと・パターン・標準)で決める"""
+    import philosophy
+    try:
+        texts = [pick_message(message_path, row[2]) for row in todo]
+    except (OSError, ValueError):
+        texts = []
+    return philosophy.event_offer_notice(sender, texts)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("csv")
@@ -1877,6 +1909,9 @@ def main():
     if a.preview and legal:
         print("注意: 署名に次の表示がありません。このままでは本番で送れません(特定電子メール法): " + "、".join(legal))
     if a.preview:
+        note = preview_event_notice(sender, a.message, todo)
+        if note:  # 画面を見ない人(Claude Code・MCP)にも、まだ選んでいないことが送る内容の前に届く
+            print("注意: " + note)
         for (name, url, ind, opener, _hp), body in zip(todo, bodies):
             print(f"\n===== 送る文面 {name}（業種「{ind or '指定なし'}」）=====")
             print("件名: " + subject_for(name, url, sender, subject_industry(a.message, ind, name, url)))

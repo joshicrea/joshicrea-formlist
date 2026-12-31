@@ -331,6 +331,69 @@ def fallback_opener(template=""):
     return out if valid_opener(out) else ""
 
 
+EVENT_KEY = "催しを開く提案"  # 送信元の項目。「はい」=体験・イベント・ワークショップを開く提案をする / 「いいえ」=しない / 空=まだ選んでいない
+# 言葉で見分けない(「催しを売る会社」と「催しをする店に物を売る会社」は同じ言葉を使うため)。使う人に一度だけ選んでもらう。
+# 引き継ぎはしない: この項目が一度も保存されていない送信元(更新前から使っている人)は、文面が何であっても「まだ選んでいない」として扱う。
+# 既知の文面の一覧を持つと、利用者本人の営業文面の照合番号を配布物に載せることになるため(2026-12-30 COO決定)。
+# 更新後に一度選ぶまで、自動の書き出しの下書きは入らない。自分で書いた書き出しは、そのまま使う。
+
+
+def template_fingerprint(text):
+    """文面の照合番号(改行の違いと前後の空白は見ない。settings_guard.message_fillable と同じ決め方)"""
+    import hashlib
+    t = (text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    return hashlib.sha256(t.encode("utf-8")).hexdigest()
+
+
+FP_KEY = "催しを開く提案の文面"  # 「はい」を保存した時点の全文面の照合番号(16文字ずつ・カンマ区切り)。サーバーが書く。利用者は直接書かない
+AUTO_OPENER_SOURCES = {"philosophy": "ホームページの特徴と文面の提案から作った下書き",  # 道具が自動で作った書き出しの「作り方」の表示(リストの列の値)。画面・下書きの外し・1社ずつの道が同じ一覧を見る
+                       "title": "ホームページの題から作った下書き", "general": "会社名と業種から作った下書き",  # 旧版が作った行の表示用。いまは新しく作らない
+                       "fallback": "書き出しは自動の下書き(ホームページから特徴が取れなかったため、業種の文面に沿った型を入れています。直せます)"}
+
+
+def fingerprints_text(templates):
+    """保存用: 文面の照合番号(先頭16文字)の一覧。「はい」を選んだ時点の文面を覚えておく"""
+    return ",".join(sorted({template_fingerprint(t)[:16] for t in (templates or ()) if isinstance(t, str)}))
+
+
+def event_offer_state(sender, template_text=""):
+    """"yes"(催しを開く提案をする) / "no"(しないと選んだ) / "unset"(まだ選んでいない) / "changed"(「はい」を選んだあとで、この文面が変わった)。
+    項目が保存されていれば、その値で決める。「はい」は、選んだ時点の文面(照合番号を一緒に保存)と同じ文面のときだけ有効で、違う文面は "changed"
+    (別の商品に書き換えた文面に、選んだ覚えのない「はい」を残さない)。保存されていない(更新前から使っている送信元)ときは、文面が何であっても "unset"。
+    自動の書き出しの下書き(体験・イベントを「開催し」と書く文)を入れてよいのは "yes" のときだけ。"""
+    s = sender or {}
+    fp = template_fingerprint(template_text)
+    v = s.get(EVENT_KEY)
+    if v is None:
+        return "unset"
+    v = str(v).strip()
+    if v == "いいえ":
+        return "no"
+    if v != "はい":
+        return "unset"
+    saved = {x for x in str(s.get(FP_KEY) or "").split(",") if x}
+    if not saved:  # 照合番号が無い「はい」(手で書かれたなど)は、選んだ時点が分からないので、そのまま有効にする
+        return "yes"
+    return "yes" if fp[:16] in saved else "changed"
+
+
+EVENT_NOTICE = ("「体験・イベントを開くご提案ですか」を、まだ選んでいません。選ぶまでは、会社ごとの書き出しの自動の下書きを入れません"
+                "(ホームページから拾った文から作る下書きも含みます。書き出しの行を外して送る内容を作ります。自分で書いた書き出しは、そのまま使います)。"
+                "体験・イベント・ワークショップを開く提案なら「はい」、ほかの提案なら「いいえ」を、送信元の画面で選びます")
+EVENT_NOTICE_CHANGED = ("文面が変わりました。体験・イベントを開くご提案のままですか。答えるまでは、会社ごとの書き出しの自動の下書きを入れません"
+                        "(書き出しの行を外して送る内容を作ります。自分で書いた書き出しは、そのまま使います)。"
+                        "そのままなら、送信元の画面で「はい」を選び直して保存します。ほかの提案になったなら「いいえ」を選びます")
+
+
+def event_offer_notice(sender, templates):
+    """まだ選んでいない・選んだあとで文面が変わったことの注意文(無ければ空)。出すのは、書き出しの差込と催しの提案の語を持つ文面が
+    その状態のときだけ(その文面だけが自動の下書きの対象になるため)。画面(/api/meta)と「送る内容を出す」の出力が同じ条件・同じ文を使う"""
+    states = {event_offer_state(sender, t) for t in (templates or ()) if isinstance(t, str) and "{書き出し}" in t and proposal_phrases(t, PROPOSAL_TERMS, strict=True)}
+    if "unset" in states:
+        return EVENT_NOTICE
+    return EVENT_NOTICE_CHANGED if "changed" in states else ""
+
+
 def opener_variants(basis, template=""):
     for out, _t in opener_traces(basis, template):
         yield out

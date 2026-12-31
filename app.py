@@ -75,11 +75,10 @@ JOB = {"lines": [], "running": False, "name": ""}
 SJOB = {"lines": [], "running": False, "name": ""}
 HUMAN = {"asking": 0, "last_action": 0.0}  # 人の操作中の印(承認の窓を出している数・最後の書き込みの時刻)。whoami で見張りに渡す  # 「探す」専用の枠。送る系(確認・本番送信・手入力)と同時に動かせる(2026-10-30 運用者の指示「ほかの処理が動いていても同時に動くように」)
 OPENER_COL = "書き出しの作り方"  # リストの列。画面はこの値だけを見て「どう作った書き出しか」を言う(作り方と説明を一致させる)
+DRAFT_FP_COL = "書き出しを作った文面"  # リストの列。自動の下書きを作った時の文面の照合番号(先頭16文字)。文面が変わったら、その下書きを外して作り直す
 BASIS_COL, BASIS_URL_COL, BASIS_WHY_COL = "書き出しの根拠", "根拠URL", "根拠が拾えなかった理由"  # リストの列。根拠の文・取得元・拾えなかった理由(人が後から確かめられるように残す)
-OPENER_SOURCES = {"philosophy": "ホームページの特徴と文面の提案から作った下書き",
-                  "title": "ホームページの題から作った下書き", "general": "会社名と業種から作った下書き",  # 旧版が作った行の表示用。いまは新しく作らない
-                  "fallback": "書き出しは自動の下書き(ホームページから特徴が取れなかったため、業種の文面に沿った型を入れています。直せます)",
-                  "ai": "AI(Claude)が書き直した下書き", "person": "あなたが直した書き出し"}
+OPENER_SOURCES = {**philosophy.AUTO_OPENER_SOURCES,  # 自動で作った4種類の表示は philosophy が持つ(1社ずつの道も同じ一覧で自動の書き出しを見分ける)
+                  "ai":"AI(Claude)が書き直した下書き", "person": "あなたが直した書き出し"}
 _SOURCE_OF = {v: k for k, v in OPENER_SOURCES.items()}
 
 
@@ -92,11 +91,25 @@ def opener_draft_for(overview="", industry="", basis="", template=None, taken=()
             template = autosend.source_for_company(str(MSG), name, url, industry)[1] if MSG.exists() else ""  # 送るときと同じ決め方(会社ごとの指定を含む)
         except OSError:
             template = ""
+    if philosophy.event_offer_state(read_sender() or {}, template) != "yes":  # 「催しを開く提案」を選んでいない送信元には、体験・イベントを「開催し」と書く下書きを作らない(言葉では見分けられないため。使う人に選んでもらう)
+        return "", ""
     d = philosophy.opener_from_basis(basis, template, taken)  # taken=他の会社の書き出し。2文とも同じ行を作らない
     if d:
         return d, "philosophy"
     d = philosophy.fallback_opener(template)  # 前提が取れない会社も、空欄で止めずに自動の下書きを入れる(印で分かる)
     return (d, "fallback") if d else ("", "")
+
+
+def event_offer_info(sender, msgs):
+    """送信元の「催しを開く提案」の状態を、画面とMCPに同じ形で返す。{"value": 保存した値(無ければ空), "state": yes/no/unset, "notice": まだ選んでいないことの注意(無ければ空)}。
+    注意を出すのは、まだ選んでいなくて、書き出しの差込と催しの提案の語を持つ文面があるときだけ(その文面だけが下書きの対象のため)"""
+    sender = sender or {}
+    items = msgs.values() if isinstance(msgs, dict) else (msgs or [])  # 辞書(名前→本文)でも、本文の並びでもよい
+    texts = [t for t in items if isinstance(t, str)] or [""]
+    states = [philosophy.event_offer_state(sender, t) for t in texts]
+    state = "unset" if "unset" in states else "changed" if "changed" in states else "no" if "no" in states else "yes"
+    stored = str(sender.get(philosophy.EVENT_KEY) or "").strip()
+    return {"value": stored, "state": state, "notice": philosophy.event_offer_notice(sender, texts)}
 
 
 def opener_why(row):
@@ -697,6 +710,19 @@ def messages():
         src = HERE / "文面ひな形" / "default.txt"
         (MSG / "default.txt").write_text(src.read_text(encoding="utf-8") if src.exists() else "{企業名} ご担当者さま\n", encoding="utf-8")
     return {p.stem: p.read_text(encoding="utf-8-sig") for p in sorted(MSG.glob("*.txt"))}
+
+
+def used_templates():
+    """実際に使われうる文面の本文すべて: 文面フォルダ直下(標準・業種ごと・承認済みの会社の文面)と、文面/パターン の直下。
+    催しを開く提案の「はい」を覚える・注意を出すときに、これを見る(直下だけだと、パターンを自分で直した人の「はい」が文面の変更とみなされ続ける)"""
+    out = list(messages().values())
+    try:
+        for p in sorted((MSG / "パターン").glob("*.txt")):  # 直下だけ。「_退避_…」など、使っていない古い文面の置き場は見ない
+            if p.name != "見出しの一覧.txt":
+                out.append(p.read_text(encoding="utf-8-sig"))
+    except OSError:
+        pass
+    return out
 
 
 def message_info():
@@ -1487,21 +1513,38 @@ def fill_drafts(p, supp, store=None):
     with filelock.locked(p):
         rows = read_csv(p)
         n = 0
+        cleared = 0
+        sender = read_sender() or {}
+        def tpl_of(r):  # その会社に実際に入る文面の本文
+            try:
+                return autosend.source_for_company(str(MSG), r.get("企業名", ""), r.get("問い合わせフォームURL 無ければメール", ""), r.get("業種", ""))[1] if MSG.exists() else ""
+            except OSError:
+                return ""
+        for r in rows:  # 自動の下書き(印がある行)は、①いまの文面で「催しを開く提案」が「はい」でなくなった、または ②作った時の文面と今の文面が違う、のどちらかなら外して作り直す
+            # (別の商品に書き換えたあと、前の文面の「開催し」が自分で書いた書き出しのように残らない。文面が同じなら残すので、出し直すたびには変わらない)。人・AIが書いた行は残す
+            key = (r.get("企業名", ""), r.get("問い合わせフォームURL 無ければメール", ""))
+            if key in want and (r.get("書き出し") or "").strip() and opener_source(r) in ("philosophy", "fallback", "title", "general"):
+                tpl = tpl_of(r)
+                made_for = (r.get(DRAFT_FP_COL) or "").strip()
+                if philosophy.event_offer_state(sender, tpl) != "yes" or (made_for and made_for != philosophy.template_fingerprint(tpl)[:16]):
+                    r["書き出し"], r[OPENER_COL], r[DRAFT_FP_COL] = "", "", ""
+                    cleared += 1
         for r in rows:
             if (r.get("企業名", ""), r.get("問い合わせフォームURL 無ければメール", "")) in want and not (r.get("書き出し") or "").strip() and needs(r.get("業種", ""), r.get("企業名", ""), r.get("問い合わせフォームURL 無ければメール", "")):
                 d, src = opener_draft_for(name=r.get("企業名", ""), url=r.get("問い合わせフォームURL 無ければメール", ""), industry=r.get("業種", ""), basis=r.get(BASIS_COL, ""), taken={(x.get("書き出し") or "").strip() for x in rows})
                 if not d:
                     continue  # 送る文面に提案語が無く自動の下書きも作れない会社だけが空のまま
                 r["書き出し"], r[OPENER_COL] = d, OPENER_SOURCES[src]
+                r[DRAFT_FP_COL] = philosophy.template_fingerprint(tpl_of(r))[:16]  # どの文面のときに作った下書きか(あとで文面が変わったら外す)
                 n += 1
-        if n:
+        if n or cleared:
             _write_rows(p, rows)
     return n
 
 
 def _write_rows(p, rows):
     fields = list(rows[0].keys()) if rows else []
-    for c in ("書き出し", OPENER_COL, BASIS_COL, BASIS_URL_COL, BASIS_WHY_COL):
+    for c in ("書き出し", OPENER_COL, DRAFT_FP_COL, BASIS_COL, BASIS_URL_COL, BASIS_WHY_COL):
         if c not in fields:
             fields.append(c)
     buf = io.StringIO(newline="")
@@ -1709,7 +1752,7 @@ class H(BaseHTTPRequestHandler):
                 continue
             rows.append((r.get("企業名", ""), url, r.get("業種", ""), r.get("書き出し", ""), r.get("HP URL", "")))
         try:
-            todo, bodies, rejected = autosend.prepare_message_plan(rows[:50], MSG, sender)
+            todo, bodies, rejected = autosend.prepare_message_plan(rows[:50], MSG, sender, auto_keys=autosend.auto_draft_keys(read_csv(p)))
         except RuntimeError:
             return self.send(400, known_error("manual_list"))  # 例外の原文を画面に出さない(波2 D)
         out = [{"company": t[0], "form": t[1], "subject": autosend.subject_for(t[0], t[1], sender, autosend.subject_industry(MSG, t[2], t[0], t[1])), "message": b}
@@ -1981,7 +2024,8 @@ class H(BaseHTTPRequestHandler):
                                    "message_parts": {k: split_message(v) for k, v in msgs.items()}, "message_info": info,
                                    "send_state": st["send_state"], "problems": st["problems"], "counts": st["counts"], "changed": st["changed"],
                                    "send_file": st["file"], "awake": st.get("awake", ""), "stopping": st.get("stopping", False), "first_time": first, "last_max": last_max, "max_kind": max_kind, "limits": limits(),
-                                   "message_summary": {"default": 1, "industries": [n for n, v in info["uses"].items() if v == "業種ごと"]}, "copy": copy_info(), "population": population_info()})
+                                   "message_summary": {"default": 1, "industries": [n for n, v in info["uses"].items() if v == "業種ごと"]}, "copy": copy_info(), "population": population_info(),
+                                   "event_offer": event_offer_info(sender, used_templates())})
         if u.path == "/api/message/patterns":
             # 業種の型(パターン)ごとの文面テンプレートの状態と中身。文面が読めない(欠けている)番号は patterns_missing に出す
             import patterns
@@ -2367,11 +2411,14 @@ class H(BaseHTTPRequestHandler):
             return self.send(400, {"error": "この会社は送らないリストに入れられませんでした（ホームページの情報が足りません）"})
         if self.path == "/api/sender":
             old = json.loads(SENDER.read_text(encoding="utf-8-sig")) if SENDER.exists() else {}
-            keep = ("会社名", "氏名", "フリガナ", "メール", "電話", "郵便番号", "住所", "件名", "署名", "資料URL", "計測キー")
+            keep = ("会社名", "氏名", "フリガナ", "メール", "電話", "郵便番号", "住所", "件名", "署名", "資料URL", "計測キー", philosophy.EVENT_KEY)
             fill_only = bool(d.pop("_fill_only", False))  # 設定の文の適用(MCP の既定): 見本のまま・空の項目にだけ入れ、本人が直した項目は上書きしない(Q899)
-            bad = [k for k in d if k not in keep]
+            restored_fp = d.pop(philosophy.FP_KEY, None)  # 控えの中身をそのまま戻す人のために、道具が自分で書く照合番号の欄は黙って外す(この欄は下で保存時の文面から作り直す。外から書けない決まりは変わらない)
+            bad =[k for k in d if k not in keep]
             if bad:
                 return self.send(400, {"error": "送信元にない項目です: " + "、".join(bad[:5])})
+            if philosophy.EVENT_KEY in d and str(d[philosophy.EVENT_KEY]).strip() not in ("", "はい", "いいえ"):
+                return self.send(400, {"error": f"「{philosophy.EVENT_KEY}」は「はい」「いいえ」か空(まだ選んでいない)です"})
             new_key = d.pop("計測キー", None)  # 鍵は sender.json に入れず、応答にも出さない。ほかの検査が全部通ってから保存する
             skipped = []
             if fill_only:
@@ -2380,6 +2427,18 @@ class H(BaseHTTPRequestHandler):
                     if str(d[k]) != cur and not settings_guard.sender_fillable(cur, k):
                         skipped.append({"項目": k, "いまの値": cur, "届いた値": str(d[k]), "差分": settings_guard.diff_text(cur, str(d[k]))})
                         del d[k]
+            if restored_fp and str(d.get(philosophy.EVENT_KEY, "")).strip() == "はい":  # 控えの「はい」は、その控えを作った時の文面と今の文面が同じ時だけ受ける(別の商品に変えたあとに、選んだ覚えのない「はい」を付け直さない)
+                try:
+                    same = philosophy.fingerprints_text(used_templates()) == str(restored_fp)
+                except OSError:
+                    same = False
+                if not same:
+                    del d[philosophy.EVENT_KEY]  # 「はい」と照合番号には触らず、ほかの項目だけ戻す
+            if philosophy.EVENT_KEY in d:  # 選んだ時点の文面を覚える。あとで文面が変わったら「はい」は自動では残らない(別の商品に書き換えた文面に、選んだ覚えのない「はい」を残さない)
+                try:
+                    d[philosophy.FP_KEY] = philosophy.fingerprints_text(used_templates()) if str(d[philosophy.EVENT_KEY]).strip() == "はい" else ""
+                except OSError:
+                    d[philosophy.FP_KEY] = ""
             if new_key is not None and not proposal_links.KEY_OK.fullmatch(str(new_key).strip()):
                 return self.send(400, {"error": "許可キーの形が違います。英数字と - _ だけの32〜128文字です。受け取った許可キーを、前後に空白を入れずそのまま貼ってください"})
             url = str(d.get("資料URL", "")).strip()
