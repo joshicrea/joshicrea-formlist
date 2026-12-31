@@ -121,7 +121,22 @@ def _resolve_main():
     raise RuntimeError(f"ポート{POOL[0]}〜{POOL[-1]}が、すべてほかのアプリに使われているか、Windowsに予約されています。使っているアプリを閉じるか、パソコンを再起動してから、もう一度お試しください")
 
 
+_ENSURE_LOCKS = {}
+_ENSURE_LOCKS_GUARD = threading.Lock()
+
+
 def _ensure():
+    """app.py を動かし、画面から埋め込まれるトークンを取る。同じ番号の分は1つずつ通す
+    (MCP起動時の自動更新の合図と、利用者の最初の道具の呼び出しが重なって、本体を2回起動しようとするのを防ぐ)"""
+    if getattr(_ctx, "port", None) is None and not _MAIN_RESOLVED:
+        _resolve_main()
+    with _ENSURE_LOCKS_GUARD:
+        lock = _ENSURE_LOCKS.setdefault(_port(), threading.RLock())
+    with lock:
+        _ensure_locked()
+
+
+def _ensure_locked():
     """app.py を動かし、画面から埋め込まれるトークンを取る。古い版が動いていたら、処理中でなければ入れ替える"""
     if getattr(_ctx, "port", None) is None and not _MAIN_RESOLVED:
         _resolve_main()
@@ -241,6 +256,49 @@ def _update_check():
         r["message"] = "新しい版があります。ツールの画面を開くと、自動で更新されます（formlist_update でも更新できます）。送信元・文面・送らないリスト・できたリストは残ります"
     _UPDATE_CACHE.update(at=time.time(), result=r)
     return r
+
+
+# --- MCP起動トリガー(要素12) ---
+# 判定は一切ここに持たない。送信中判定・見送り/失敗の待ち・二重更新防止・
+# 入れ替え・再起動・巻き戻しは app.py auto_update_once / updater.py の既存実装そのまま。
+# ここは「MCPが起動したら app.py の auto_update_once を1回起こす」だけ。
+# app.py が動いていなければ既存 api() -> _ensure() -> _start() が画面を開かずに起動する。
+_AUTO_UPDATE_KICKED = False
+_AUTO_UPDATE_KICK_LOCK = threading.Lock()
+
+
+def _auto_update_kick_worker(post=None, log=None):
+    """app.py の入口を1回叩く。何が起きても例外を外へ出さない(MCP起動・道具を止めない)。"""
+    try:
+        if post is None:
+            post = api
+        code, _d = post("POST", "/api/auto_update_once", {})
+        return code == 200
+    except Exception as e:
+        try:
+            if log is not None:
+                log(f"MCP起動時の自動更新トリガー失敗(無視して続行): {type(e).__name__}: {e}")
+        except Exception:
+            pass
+        return False
+
+
+def kick_auto_update_on_mcp_start(post=None, thread_factory=None, log=None):
+    """切り離し(daemon)スレッドで1回だけ起こす。すぐ戻り、例外を外へ出さない。"""
+    global _AUTO_UPDATE_KICKED
+    try:
+        with _AUTO_UPDATE_KICK_LOCK:
+            if _AUTO_UPDATE_KICKED:
+                return False
+            _AUTO_UPDATE_KICKED = True
+        factory = thread_factory or threading.Thread
+        t = factory(target=_auto_update_kick_worker, kwargs={"post": post, "log": log}, daemon=True)
+        t.start()
+        return True
+    except Exception:
+        with _AUTO_UPDATE_KICK_LOCK:
+            _AUTO_UPDATE_KICKED = False
+        return False
 
 
 @mcp.tool()
@@ -788,4 +846,5 @@ def formlist_log(limit: int = 30) -> dict:
 
 
 if __name__ == "__main__":
+    kick_auto_update_on_mcp_start()  # 切り離し起動。mcp.run() は MCP が終わるまで戻らないので、必ず run より前に置く(後ろだと一度も呼ばれない)
     mcp.run()

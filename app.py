@@ -782,12 +782,41 @@ def split_message(text):
             "split_ok": split_ok, "layout_ok": split_ok}
 
 
+def strip_duplicate_frame(body, parts):
+    """本文の先頭に宛名の行・{書き出し}、末尾に {署名} がそのまま書かれていて、同じ行が部分として別に付く(入れる設定)ときは、本文側を外す。
+    外さないと宛名と署名が2組になり、お客様に届く文が崩れる。部分を入れない設定のときは本文の一部として残す。本文の途中の記号はそのまま(位置が違う文面の注意に任せる)"""
+    lines = body.split("\n")
+    changed = False
+
+    def trim():
+        while lines and not lines[0].strip():
+            lines.pop(0)
+        while lines and not lines[-1].strip():
+            lines.pop()
+
+    trim()
+    if parts.get("greeting", True) and lines and lines[0].strip() == GREETING:
+        lines.pop(0)
+        changed = True
+        trim()
+    if parts.get("opener", True) and lines and lines[0].strip() == "{書き出し}":
+        lines.pop(0)
+        changed = True
+        trim()
+    if parts.get("signature", True) and lines and lines[-1].strip() == "{署名}":
+        lines.pop()
+        changed = True
+        trim()
+    return "\n".join(lines).strip("\n") if changed else body
+
+
 def join_message(parts):
     """画面の部分から文面ファイルの形に組み立てる(autosend.render が読む形は今のまま)。宛名の行 → {書き出し} → 本文 → {署名} の順。
     本文の《 》の印は記号に戻す。印を消した部分は入らない(資料のリンクを消した文面は、資料URLを要らない文面になる)"""
     body = str(parts.get("body") or "").replace("\r\n", "\n").strip("\n")
     for tok, mark in _MARKS.items():
         body = body.replace(mark, tok)
+    body = strip_duplicate_frame(body, parts)
     blocks = ([GREETING] if parts.get("greeting", True) else []) + (["{書き出し}"] if parts.get("opener", True) else []) + ([body] if body else []) \
         + (["{署名}"] if parts.get("signature", True) else [])
     return "\n\n".join(blocks) + "\n"
@@ -2323,6 +2352,13 @@ class H(BaseHTTPRequestHandler):
                 return self.send(409, {"error": why, "kind": kind})
             peer_log(f"newtab 成功 枠={pt}")
             return self.send(200, {"url": f"http://127.0.0.1:{pt}/?peer=1", "port": pt})
+        if self.path == "/api/auto_update_once":
+            # MCP起動トリガー。判定・入れ替え・再起動・巻き戻しは auto_update_once / updater.py の既存実装そのまま
+            # (送信中は _busy_anywhere、見送り/失敗の待ちは updater.check の skip_decision、二重は UPDATE_BUSY+更新ロック)。
+            # 応答を待たせないため別スレッドで起こしてすぐ返す。why は記録へ書かれるため呼び手の文字列を受け取らず固定する。
+            # トークン検査は _post 冒頭の guard(True) が既に済ませている(/api/update と同じ扱い)。
+            threading.Thread(target=_auto_update_once_quiet, args=("MCP起動",), daemon=True).start()
+            return self.send(200, {"started": True})
         if self.path == "/api/update":
             # 最新版へ入れ替えて、起動し直す。探す・送るの最中(どのサーバーでも)は断る。入れ替えは、検査に全部通ったときだけ(updater.py)
             if JOB["running"] or SJOB["running"] or any((ports.job(p) or {}).get("running") for p in ports.POOL if p != PORT):
@@ -3088,6 +3124,16 @@ def _human_recent():
     この間に起動し直すと合言葉が変わり、開いている画面が読み込み直されて入力が消える"""
     last = HUMAN["last_action"]
     return bool(HUMAN["asking"]) or bool(last) and time.monotonic() - last < 600
+
+
+def _auto_update_once_quiet(why):
+    """MCP起動トリガー用。auto_update_loop と同じく例外で止めない
+    (確認結果と入れ替え失敗は auto_update_once が updater.write_status へ残す。
+    ここで落ちた分は定期確認30分ごとと次回MCP起動でやり直される)"""
+    try:
+        auto_update_once(why)
+    except Exception:
+        pass
 
 
 def auto_update_loop():
