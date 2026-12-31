@@ -760,7 +760,8 @@ def split_message(text):
     """文面ファイルを、画面の3つの部分に分ける {greeting, opener, body, signature, split_ok}。
     greeting=1行目が宛名の行 / opener=宛名の下が {書き出し} だけの行 / signature=最後が {署名} だけの行。body は残りで、{資料URL} は《資料のリンク》にする。
     ほかの位置に記号が残る古い文面は split_ok=False で、残った記号も《 》の印にして body に出す(画面は「位置がほかの文面と違います」と言う)"""
-    lines = (text or "").replace("\r\n", "\n").strip("\n").split("\n")
+    whole = (text or "").replace("\r\n", "\n").strip("\n")
+    lines = whole.split("\n")
     greeting = bool(lines) and lines[0].strip() == GREETING
     if greeting:
         lines = lines[1:]
@@ -776,6 +777,9 @@ def split_message(text):
         lines = lines[:-1]
     body = "\n".join(lines).strip("\n")
     split_ok = not any(tok in body for tok in ("{企業名}", "{書き出し}", "{署名}"))
+    if not split_ok:  # 位置が違う文面は、宛名・書き出し・署名を外さず全文を本文として返す(画面は部分の行を隠し、欄の中身を文面そのものとして保存する。外すと保存で3つが消えた・検証 dup-notice-r2)
+        greeting = opener = signature = False
+        body = whole
     for tok, mark in _MARKS.items():
         body = body.replace(tok, mark)
     return {"greeting": greeting, "greeting_line": GREETING if greeting else "", "opener": opener, "body": body, "signature": signature,
