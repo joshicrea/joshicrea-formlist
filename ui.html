@@ -612,13 +612,15 @@ function renderPatOptions(){const sel=$('#patSel');if(!sel)return;sel.innerHTML=
 function renderPatMissing(){const box=$('#patMissing');if(!box)return;if(!PAT.missing.length){box.hidden=true;box.innerHTML='';return}box.hidden=false;box.innerHTML='文面がまだ無いパターンがあります。番号を押すと、そのパターンを選んだ状態になります。そのまま本文を書いて保存すると、新しく作れます: '+PAT.missing.map(n=>`<button class="lnk patJump" data-n="${n}" type="button">パターン${n}（${esc((PAT.status[n]||{}).name||'')}）</button>`).join('、');box.querySelectorAll('.patJump').forEach(b=>b.onclick=()=>{PAT.cur=+b.dataset.n;renderPatOptions();showPat();const t=$('#patText');if(t)t.focus()})}
 function showPat(){const sel=$('#patSel');if(!sel||!Object.keys(PAT.status).length)return;const n=PAT.cur=+sel.value;const s=PAT.status[n]||{};PAT.orig=s.text||'';$('#patText').value=PAT.orig;$('#patState').textContent=patStateText(n,s);$('#patProb').hidden=true;$('#patSaved').textContent=''}
 async function loadPatterns(keep,force){if(PAT.loaded&&!force)return;const r=await J('/api/message/patterns');if(!r||r.error){const e=$('#patProb');if(e){e.hidden=false;e.textContent=(r&&r.error)||'パターンの文面を読み込めませんでした'}return}PAT.status=r.pattern_status||{};PAT.missing=r.patterns_missing||[];PAT.loaded=true;if(keep!=null&&PAT.status[keep])PAT.cur=keep;else if(PAT.cur==null||!PAT.status[PAT.cur])PAT.cur=PAT.missing.length?PAT.missing[0]:(patNums()[0]||1);renderPatOptions();renderPatMissing();showPat()}
+function patProblems(r){const t=Array.isArray(r&&r.problems)?r.problems.map(p=>p.text).join(' '):'';return t?'保存はしましたが、直すところがあります。'+t:''}
 async function savePat(){const n=PAT.cur;if(n==null)return;const s=PAT.status[n]||{};const text=$('#patText').value;const pe=$('#patProb');pe.hidden=true;if(!text.trim()){pe.hidden=false;pe.textContent='本文が空です。文面を書いてから保存してください。';return}
  if(s.present&&text!==PAT.orig&&!confirm('パターン'+n+'（'+(s.name||'')+'）には、すでに文面があります。いまの本文で上書きします。よろしいですか。'))return;
  if(!s.present&&s.fallback&&!confirm('パターン'+n+'（'+(s.name||'')+'）の専用の文面を、新しく作ります。いま下に表示されているのは、パターン10（自治体・公共・団体）の代用文面です。この内容で作ります。よろしいですか。'))return;
  const r=await post('/api/message/pattern',{number:n,text:text});
  if(r.error){pe.hidden=false;pe.innerHTML=errHtml(r);return}
  PAT.loaded=false;await refreshMeta(true);showWhere();await loadPatterns(n,true);
- $('#patSaved').textContent='保存しました（'+(r.file||('パターン'+n))+'）。'+(PAT.missing.length?'文面がまだ無いパターンは、あと'+PAT.missing.length+'種類あります。':'パターンは全種類そろいました。')+(Array.isArray(r.notices)?r.notices.map(p=>' '+p.text).join(''):'')}
+ $('#patSaved').textContent='保存しました（'+(r.file||('パターン'+n))+'）。'+(PAT.missing.length?'文面がまだ無いパターンは、あと'+PAT.missing.length+'種類あります。':'パターンは全種類そろいました。')+(Array.isArray(r.notices)?r.notices.map(p=>' '+p.text).join(''):'');
+ const pr=patProblems(r);if(pr){pe.hidden=false;pe.textContent=pr}}
 $('#patSel').onchange=()=>{PAT.cur=+$('#patSel').value;showPat()};
 $('#patSave').onclick=savePat;
 async function delPat(){const n=PAT.cur;if(n==null)return;const s=PAT.status[n]||{};const pe=$('#patProb');pe.hidden=true;if(!s.present){pe.hidden=false;pe.textContent='このパターンには専用の文面がないため、削除するものがありません。';return}
