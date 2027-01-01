@@ -553,6 +553,7 @@ function splitMsg(raw){const mp=META.message_parts&&META.message_parts[S.msgInd]
  let k=i;const greet=lines[i]&&/\{企業名\}/.test(lines[i])&&lines[i].trim().length<=40&&i<j;let greetLine='';if(greet){greetLine=lines[i].trim();k=i+1;while(k<j&&!lines[k].trim())k++}
  const opener=k<j&&lines[k].trim()=='{書き出し}';const bs=opener?k+1:k;
  return {ok:true,greet,greetLine,opener,body:toMarks(lines.slice(bs,j).join('\n').replace(/^\n+|\n+$/g,''))}}
+function fullNote(b){/* 欄に全文が出ているとき、宛名(頭の5行に、相手の会社名と御中・担当・様・さまがあり句点の無い行がある)と署名({署名}がある)が欄の中に入っていることを知らせる */const h=String(b||'').split('\n').filter(x=>x.trim()).slice(0,5).filter(x=>/《相手の会社名》/.test(x)&&/御中|担当|様|さま/.test(x)&&!/[。！？]/.test(x));const a=[h.length?'宛名':'',/《署名》/.test(b||'')?'署名':''].filter(Boolean);return a.length?' この欄には'+a.join('と')+'も入っています。':''}
 function stripFrame(b){/* 本文の先頭に宛名の行・{書き出し}、末尾に {署名} がそのまま書かれていて、同じ行が部分として別に付く設定のときは、本文側を外す(外さないと宛名と署名が2組になる) */
  const G=(S.parts&&S.parts.greetLine)||'{企業名} ご担当者さま';let L=b.split('\n');let ch=false;
  const trim=()=>{while(L.length&&!L[0].trim())L.shift();while(L.length&&!L[L.length-1].trim())L.pop()};trim();
@@ -570,7 +571,7 @@ function renderMsgOptions(){syncExpand();showWhere();const mi=META.message_info|
 function showMsg(){const k=S.msgInd=$('#mind').value,mi=META.message_info||{orphans:[]};const o=(mi.orphans||[]).find(x=>x.name==k),own=k!='default'&&hasOwn(k);
  S.parts=splitMsg(rawMsg(k));S.greet=S.parts.greet;S.opener=S.parts.opener;$('#mtext').value=S.parts.body;
  $('#mstate').textContent=k=='default'?'':(o&&o.to)?'古い業種名で作った文面です。いまの業種の分類にこの名前は無いので、送るときには使われません。':own?'この業種には、業種ごとの文面を使います。':'この業種には、基本の文面を使います。直して保存すると、この業種だけの文面になります。';
- const mp=msgProbs().filter(p=>(p.industry||'default')==k);const bt=($('#now_c')&&$('#now_c').textContent)||'',mt=mp.map(p=>p.text).filter(t=>!bt.includes(t));$('#mprob').hidden=!mt.length&&S.parts.ok;$('#mprob').textContent=mt.join(' ')+(S.parts.ok?'':' 自動で入る部分の位置が、ほかの文面と違います。印のところは送るときに置き換わります。');
+ const mp=msgProbs().filter(p=>(p.industry||'default')==k);const bt=($('#now_c')&&$('#now_c').textContent)||'',mt=mp.map(p=>p.text).filter(t=>!bt.includes(t));$('#mprob').hidden=!mt.length&&S.parts.ok;$('#mprob').textContent=mt.join(' ')+(S.parts.ok?'':' 自動で入る部分の位置が、ほかの文面と違います。印のところは送るときに置き換わります。'+fullNote(S.parts.body));
  $('#delMsg').hidden=!(own&&(META.messages||{})[k]!=null);{const pa=!!(mi.patterns&&mi.patterns[k]!=null),po=(mi.pattern_off||[]).includes(k);$('#offMsg').hidden=!(k!='default'&&!own&&(pa||po));$('#offMsg').textContent=po?'この業種で、パターンの文面を使う設定に戻す':'この業種では、パターンの文面を使わない'}$('#moveMsg').hidden=!(o&&o.to);$('#moveMsg').textContent=o&&o.to?`この文面を ${o.to} の文面にコピーする`:'';
  {const lb=k=='default'?'基本の文面':k,un=$('#usePickNote');if(un)un.textContent=S.usePick==null?`いまは「今回使う文面」を選んでいません。フォームで送る(自動挿入)では、会社の業種で選ばれた文面が入ります(この欄の「${lb}」は、下で表示・編集している文面です)。`:`今回は「${S.usePick=='default'?'基本の文面':S.usePick}」を、フォームで送る(自動挿入)に使います(保存はされません)。`}
  const sj=(mi.subjects||{})[k];$('#msubjRow').hidden=sj==null||k=='default';$('#msubj').value=sj||'';S.subj0=sj||'';
@@ -617,7 +618,7 @@ async function savePat(){const n=PAT.cur;if(n==null)return;const s=PAT.status[n]
  const r=await post('/api/message/pattern',{number:n,text:text});
  if(r.error){pe.hidden=false;pe.innerHTML=errHtml(r);return}
  PAT.loaded=false;await refreshMeta(true);showWhere();await loadPatterns(n,true);
- $('#patSaved').textContent='保存しました（'+(r.file||('パターン'+n))+'）。'+(PAT.missing.length?'文面がまだ無いパターンは、あと'+PAT.missing.length+'種類あります。':'パターンは全種類そろいました。')}
+ $('#patSaved').textContent='保存しました（'+(r.file||('パターン'+n))+'）。'+(PAT.missing.length?'文面がまだ無いパターンは、あと'+PAT.missing.length+'種類あります。':'パターンは全種類そろいました。')+(Array.isArray(r.notices)?r.notices.map(p=>' '+p.text).join(''):'')}
 $('#patSel').onchange=()=>{PAT.cur=+$('#patSel').value;showPat()};
 $('#patSave').onclick=savePat;
 async function delPat(){const n=PAT.cur;if(n==null)return;const s=PAT.status[n]||{};const pe=$('#patProb');pe.hidden=true;if(!s.present){pe.hidden=false;pe.textContent='このパターンには専用の文面がないため、削除するものがありません。';return}

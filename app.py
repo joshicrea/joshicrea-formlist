@@ -1159,6 +1159,10 @@ _ADDR_LEAD = re.compile(rf"^\{{企業名\}}{_WHO}(?![にのがはもとをへで
 _ADDR_PERSON = re.compile(rf"^{_NG}{{0,12}}?{_WHO}(?:へ)?[、,]?$")
 _ADDR_EXACT = re.compile(rf"^\{{企業名\}}(?:御中|{_WHO})(?:へ|宛)?[、,]?$")  # 行の全体が「{企業名} + 御中か担当者の言い方」だけの宛名の行
 _HEAD_LINES = 5  # 宛名は頭の5行(空行を除く)だけで数える
+_ROLE = "採用|人事|広報|総務|経理|営業|教育|研修|集客|販促|求人|購買|情報システム|マーケティング|WEB|Web|ホームページ"  # 見出しの頭に付く役割の言葉
+_KIND = "飲食店|美容室|美容院|ネイルサロン|エステサロン|サロン|学習塾|整体院|歯科医院|運送会社|建設会社|不動産会社|工務店|店舗|施設"  # 見出しの頭に付く業種の言葉
+_HEAD = rf"(?:(?:{_ROLE})(?:[・、]?(?:{_ROLE}))*の?|(?:{_KIND})(?:[・、と](?:{_KIND}))*の|.{{1,20}}[にで]お(?:悩み|困り|探し)の)"
+_ROLE_OF = re.compile(rf"^{_HEAD}(?:ご|御)?担当")  # 「採用担当者様」「運送会社のご担当者さまへ」「集客にお悩みのご担当者さま」のような、役割・業種の見出し。一覧に当たらない言葉(会社名の形を含む)は宛名として数える
 
 
 def _norm_line(s):
@@ -1171,7 +1175,7 @@ def duplicated_frames(text):
     確かな形だけが送る内容を止める(message_problems)。迷う形は知らせるだけ(message_notices・止めない)。
     確か(止める): 行の全体が「{企業名} + 御中か担当者の言い方」だけの宛名の行が全文で2つ・{署名}2つ・{書き出し}2つ(画面の印《署名》・全角の波括弧・CR改行・全角の空白も同じに数える)。
     迷う(知らせるだけ): 頭の5行にある宛名らしい行を合わせて2つ数えた形(例「ご担当者さま、」「株式会社見本 ご担当者様へ」「担当者様」「運送会社のご担当者さまへ」)。本文の見出し・1つの宛名に2人・折り返した行も、ここに入りうる。
-    数えない: 句点・コロン・箇条書きの記号がある行・頭の5行より後の行・「御中」「{企業名}」だけの行のすぐ次の担当者の行(2行で1つの宛名)。
+    数えない: 句点・コロン・箇条書きの記号がある行・(頭の5行の別の行に{企業名}入りの宛名があり、同じ行が全文で1つだけのときに限り)役割の言葉(採用・人事・広報など)か業種の言葉(飲食店・運送会社など)か「〇〇にお悩みの」で始まる「担当者」の見出しの行と、それを【】で囲んだ行(一覧に無い言葉の見出しは数えるので、知らせが余分に出ることはある)・頭の5行より後の行・「御中」「{企業名}」だけの行のすぐ次の担当者の行(2行で1つの宛名)。
     見ていない形: 「○○様」のように担当者・御中を含まない言い方の宛名の2回書き(公開版でも知らせない)。"""
     text = re.sub(r"\r\n?", "\n", str(text)).replace("《署名》", "{署名}").replace("《会社ごとの書き出し》", "{書き出し}").replace("《相手の会社名》", "{企業名}")
     text = unicodedata.normalize("NFKC", text)  # 全角の波括弧｛署名｝も同じに数える
@@ -1181,7 +1185,7 @@ def duplicated_frames(text):
     prev = None
     for i in head:
         x = raw[i]
-        if not (_ADDR_LINE.match(x) or _ADDR_LEAD.match(x)):
+        if (_ROLE_OF.match(x) and raw.count(x) == 1 and any(j != i and "{企業名}" in raw[j] and (_ADDR_LINE.match(raw[j]) or _ADDR_LEAD.match(raw[j])) for j in head)) or not (_ADDR_LINE.match(x) or _ADDR_LEAD.match(x)):
             prev = None
             continue
         pair = prev == i - 1 and re.search(r"(御中|\{企業名\})$", raw[prev]) and _ADDR_PERSON.match(x) and "{企業名}" not in x and "会社" not in x
@@ -2745,7 +2749,8 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, {"ok": True, "skipped": [], "backup": None})
             kept = settings_guard.backup(patterns.PATTERN_DIR.parent.parent, [current_file]) if current_file is not None else None  # 変わる前を、設定の控えへ残す
             saved = patterns.save_pattern(number, text)
-            return self.send(200, {"ok": True, "file": saved.name, "backup": str(kept) if kept else None, "pattern_status": patterns.pattern_status(), "patterns_missing": patterns.patterns_missing()})
+            tpl = {f"パターン{number}": text}  # 文面の保存(/api/message)と同じく、直すところ(problems)と迷う形の知らせ(notices)も返す
+            return self.send(200, {"ok": True, "file": saved.name, "backup": str(kept) if kept else None, "problems": message_problems(tpl), "notices": message_notices(tpl), "pattern_status": patterns.pattern_status(), "patterns_missing": patterns.patterns_missing()})
         if self.path == "/api/message/pattern_delete":
             # パターンの文面を画面から消す: {"number": 番号, "confirm": true}。消さずに パターン/_削除済み/ へ移す。confirm が無いときは、文面が無くなる業種を返して確認を取る
             import patterns
